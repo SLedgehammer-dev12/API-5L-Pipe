@@ -1,3 +1,25 @@
+# Sürüm Notları / Release Notes - v2.16.0
+
+**Tarih / Date:** 2026-12-19
+**Odak / Focus:** ITP Akıllı Denetimde HDPE/3LPE Kaplama Standardı Seçici ve `CoatingEngine` Tabanlı Sayısal Denetim
+
+## Yenilikler / What's New
+
+### 1. Kaplama Standardı Seçimi ve Otomatik Algılama (`Auto` / Override)
+- **Sekme 5 (ITP Akıllı Denetim) Kaplama Standardı Seçici:** ITP yükleme öncesinde (`#itp-coating-standard-select`) ve analiz sonrası hizalama/override panelinde (`#itp-override-coating-standard`) **Otomatik — Dokümandan Algıla (`auto`)**, **BOTAŞ 5410 R1**, **DIN 30670-N-v/S-v**, **DIN 30670-N-n/S-n**, **ISO 21809-1 Class B3** ve **ISO 21809-1 Class B2** seçenekleri eklendi.
+- **Doküman Bazlı Otomatik Tespit:** `core/unlimited_ocr_engine.py` (`detect_itp_metadata`) metinden kaplama standardını (`BOTAS_5410`, `ISO_21809_1_B3`/`B2`, `DIN_30670_SV`/`NN`) otomatik çıkarır; `/api/itp/upload-and-audit` yalnızca `auto` modunda algılanan standardı uygular, kullanıcının manuel seçimi her zaman korunur (`resolve_coating_standard`).
+
+### 2. `CoatingEngine` Tabanlı Gerçek Sayısal ITP Kaplama Denetimi
+- **Yayınlanmış Standart Kalınlık Kademeleri:** `core/coating_engine.py` içindeki `_THICKNESS_TIERS_MM` tablosu `BOTAS_5410`, `DIN_30670_NN`, `DIN_30670_SV`, `ISO_21809_1_B2` ve `ISO_21809_1_B3` için gerçek yayınlanmış kademelere göre güncellendi.
+- **Genişletilmiş Kriter Çıkarımı (`parse_coating_criteria`):** `core/itp_criteria_parser.py` artık yapıştırıcı (`adhesive_um`), tuz kirlenmesi (`salt_mg_m2`), katodik ayrılma (`cd_radius_mm`), girinti (`indent_23c_mm`, `indent_50c_mm`), kaynak payı (`cutback_min_mm`/`max_mm`, `pe_bevel_max_deg`) ve tamir limitlerini ReDoS-sınırlı regex desenleriyle ayrıştırıyor.
+- **Dinamik ITP Master Planı ve Denetim Motoru (`core/test_plan.py`, `core/itp_audit_engine.py`):** 9 kaplama kategorisi (`coating_thickness`, `coating_holiday`, `coating_peel`, `coating_impact`, `coating_cd`, `coating_blasting`, `coating_indentation`, `coating_cutback`, `coating_repair`) artık seçili veya algılanan kaplama standardının sayısal gereksinimlerine göre `MORE_STRINGENT` / `COMPLIANT` / `INSUFFICIENT` kararları üretiyor.
+
+### 3. Doğrulama ve Testler
+- `tests/test_itp_pipeline.py` ve `tests/test_coating_engine.py` altına kaplama standardı seçimi, override davranışı ve sayısal HDPE/3LPE uygunluk kuralları için yeni testler eklendi.
+- Canlı tarayıcı doğrulamasında Sekme 5 kaplama seçici ve `/api/itp/audit-manual` yeniden denetim akışı (`ISO_21809_1_B3` -> `3.7 mm`, `DIN_30670_NN` -> `2.5 mm`) sıfır hata ile doğrulandı.
+
+---
+
 # Sürüm Notları / Release Notes - v2.15.0
 
 ## 🛡️ API 5L PSL1/PSL2 & BOTAŞ Boru Kalite Güvence — 3LPE / HDPE Dış Kaplama Mühendislik, 2D/3D Görselleştirme & QC Modülü (v2.15.0)

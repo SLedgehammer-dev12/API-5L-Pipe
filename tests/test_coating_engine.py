@@ -30,14 +30,20 @@ class TestCoatingEngine(unittest.TestCase):
         # 16" (406.4 mm): Normal 2.2 mm, Reinforced 2.9 mm
         self.assertEqual(CoatingEngine.get_standard_requirements(406.4, "DIN_30670_NN")["min_total_mm"], 2.2)
         self.assertEqual(CoatingEngine.get_standard_requirements(406.4, "DIN_30670_SV")["min_total_mm"], 2.9)
-        # 24" (609.6 mm): Normal 2.5 mm, Reinforced 3.2 mm
+        # 24" (609.6 mm): BOTAŞ 3.0 mm, ISO B2 2.5 mm, DIN SV 3.2 mm
+        self.assertEqual(CoatingEngine.get_standard_requirements(609.6, "BOTAS_5410")["min_total_mm"], 3.0)
         self.assertEqual(CoatingEngine.get_standard_requirements(609.6, "ISO_21809_1_B2")["min_total_mm"], 2.5)
-        self.assertEqual(CoatingEngine.get_standard_requirements(609.6, "BOTAS_5410")["min_total_mm"], 3.2)
-        # 48" (1219.0 mm): Normal 3.0 mm, Reinforced 3.7 mm, Weld Crown -10% = 3.33 mm
+        self.assertEqual(CoatingEngine.get_standard_requirements(609.6, "DIN_30670_SV")["min_total_mm"], 3.2)
+        # 48" (1219.0 mm): BOTAŞ 3.0 mm (weld 2.70), DIN NN 2.5, DIN SV 3.2, ISO B3 3.7 (weld 3.33)
         req_48 = CoatingEngine.get_standard_requirements(1219.0, "BOTAS_5410")
-        self.assertEqual(req_48["min_total_mm"], 3.7)
-        self.assertEqual(req_48["min_weld_crown_mm"], 3.33)
+        self.assertEqual(req_48["min_total_mm"], 3.0)
+        self.assertEqual(req_48["min_weld_crown_mm"], 2.70)
         self.assertEqual(req_48["required_holiday_kv"], 25.0)
+        self.assertEqual(CoatingEngine.get_standard_requirements(1219.0, "DIN_30670_NN")["min_total_mm"], 2.5)
+        self.assertEqual(CoatingEngine.get_standard_requirements(1219.0, "DIN_30670_SV")["min_total_mm"], 3.2)
+        req_iso_b3 = CoatingEngine.get_standard_requirements(1219.0, "ISO_21809_1_B3")
+        self.assertEqual(req_iso_b3["min_total_mm"], 3.7)
+        self.assertEqual(req_iso_b3["min_weld_crown_mm"], 3.33)
 
         # ISO/DIN holiday formula 5 + 5*t capped at 25 kV
         req_small_din = CoatingEngine.get_standard_requirements(114.3, "DIN_30670_NN")
@@ -51,25 +57,25 @@ class TestCoatingEngine(unittest.TestCase):
             coating_standard="BOTAS_5410",
             cutback_mm=90.0,
         )
-        self.assertEqual(res["coated_od_mm"], 1226.4)
+        self.assertEqual(res["coated_od_mm"], 1225.0)
         self.assertAlmostEqual(res["coated_length_m"], 11.82, places=3)
         expected_area = math.pi * 1.219 * 11.82
         self.assertAlmostEqual(res["coated_surface_area_m2"], expected_area, places=1)
-        self.assertEqual(res["design_total_mm"], 3.7)
-        self.assertAlmostEqual(res["design_hdpe_mm"], 3.46, places=2)
+        self.assertEqual(res["design_total_mm"], 3.0)
+        self.assertAlmostEqual(res["design_hdpe_mm"], 2.76, places=2)
         # Check total coating kg/pipe matches sum of layers
         layer_sum = res["fbe_kg_per_pipe"] + res["adhesive_kg_per_pipe"] + res["hdpe_kg_per_pipe"]
         self.assertAlmostEqual(res["total_coating_kg_per_pipe"], layer_sum, places=1)
         self.assertEqual(res["total_coated_pipe_weight_kg"], round(res["bare_pipe_weight_kg"] + res["total_coating_kg_per_pipe"], 1))
-        self.assertEqual(res["required_impact_energy_j"], 18.5)
+        self.assertEqual(res["required_impact_energy_j"], 15.0)
 
     def test_qc_pass_and_fail_verdicts(self):
         ok = CoatingEngine.calculate_coating(
             diameter_mm=1219.0,
             wall_thickness_mm=14.30,
             coating_standard="BOTAS_5410",
-            actual_total_thickness_mm=3.85,
-            actual_weld_thickness_mm=3.40,
+            actual_total_thickness_mm=3.20,
+            actual_weld_thickness_mm=2.90,
             actual_fbe_um=135.0,
             actual_adhesive_um=140.0,
             actual_cutback_mm=90.0,
@@ -86,8 +92,8 @@ class TestCoatingEngine(unittest.TestCase):
             diameter_mm=1219.0,
             wall_thickness_mm=14.30,
             coating_standard="BOTAS_5410",
-            actual_total_thickness_mm=3.10,
-            actual_weld_thickness_mm=2.90,
+            actual_total_thickness_mm=2.60,
+            actual_weld_thickness_mm=2.40,
             actual_fbe_um=90.0,
             actual_cutback_mm=130.0,
             actual_holiday_defects=2,

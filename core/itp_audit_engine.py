@@ -15,6 +15,7 @@ Detects:
 
 import re
 from typing import Any, Dict, List
+from core.coating_engine import CoatingEngine, resolve_coating_standard
 from core.test_plan import get_comprehensive_itp_specification
 from core.itp_criteria_parser import ITPCriteriaParser, norm_tr
 
@@ -750,6 +751,9 @@ class ITPAuditEngine:
         if "BOTAŞ" in str(pipe_config.get("standard_type", "")).upper():
             std_ed += " & BOTAŞ 5120 R7 / 5410 R1"
 
+        coat_std = resolve_coating_standard(pipe_config)
+        coat_req = CoatingEngine.get_standard_requirements(float(pipe_config.get("diameter_mm") or 1219.0), coat_std)
+
         return {
             "pipe_summary": {
                 "diameter_mm": pipe_config.get("diameter_mm", 1219.0),
@@ -758,7 +762,9 @@ class ITPAuditEngine:
                 "material_grade": pipe_config.get("material_grade", "X65"),
                 "manufacturing_process": pipe_config.get("manufacturing_process", "SAWH"),
                 "psl_level": pipe_config.get("psl_level", "PSL2"),
-                "standard_edition": std_ed
+                "standard_edition": std_ed,
+                "coating_standard": coat_std,
+                "coating_standard_label": coat_req["standard_label"],
             },
             "kpi": {
                 "total_tests_audited": total_rows,
@@ -1422,62 +1428,152 @@ class ITPAuditEngine:
                 issue_type = "CRITERIA_VIOLATION"
                 remarks.append("🔴 LABORATUVAR AKREDİTASYONU EKSİK: İmalatçı test laboratuvarı ISO/IEC 17025 (TÜRKAK / ILAC) akreditasyonuna sahip olmalıdır!")
 
-        # 2ad. 3LPE Coating Thickness
+        # 2ad. 3LPE Coating Thickness (CoatingEngine dynamic per-diameter & standard rules)
         elif test_key == "coating_thickness_3lpe":
+            coat_std = resolve_coating_standard(pipe_config)
+            coat_req = CoatingEngine.get_standard_requirements(d_mm, coat_std)
             parsed_c = ITPCriteriaParser.parse_coating_criteria(f"{up_crit_lower} {up_name.lower()}")
-            if (parsed_c["total_pe_mm"] is not None and parsed_c["total_pe_mm"] < 2.85) or "< 2.5" in up_crit_lower:
+            req_tot = coat_req["min_total_mm"]
+            req_fbe = coat_req["min_fbe_um"]
+            req_adh = coat_req["min_adhesive_um"]
+            if (parsed_c["total_pe_mm"] is not None and parsed_c["total_pe_mm"] < req_tot - 0.05) or f"< {req_tot:.1f}" in up_crit_lower:
                 status = "NON_COMPLIANT"
                 issue_type = "CRITERIA_VIOLATION"
-                remarks.append("🔴 3LPE KAPLAMA KALINLIĞI YETERSİZ: BOTAŞ 5410 R1 ve DIN 30670 Yükseltilmiş Tip (v) uyarınca toplam PE kalınlığı en az 3.0 mm (3000 µm) olmalıdır!")
-            if parsed_c["fbe_um"] is not None and parsed_c["fbe_um"] < 100:
+                remarks.append(
+                    f"🔴 3LPE KAPLAMA KALINLIĞI YETERSİZ ({coat_req['standard_label']}): D={d_mm:.1f} mm boru için toplam PE en az {req_tot:.1f} mm (okunan: {parsed_c['total_pe_mm']} mm) olmalıdır!"
+                )
+            elif parsed_c["total_pe_mm"] is not None and parsed_c["total_pe_mm"] >= req_tot + 0.5:
+                if status == "COMPLIANT":
+                    status = "MORE_STRINGENT"
+                    issue_type = "MORE_STRINGENT_LIMIT"
+                    remarks.append(f"🟡 DAHA SIKI KAPLAMA KALINLIĞI: {parsed_c['total_pe_mm']:.2f} mm ≥ {req_tot:.1f} mm ({coat_req['standard_label']}).")
+            if parsed_c["fbe_um"] is not None and parsed_c["fbe_um"] < req_fbe - 5.0:
                 status = "NON_COMPLIANT"
                 issue_type = "CRITERIA_VIOLATION"
-                remarks.append("🔴 FBE ASTAR KALINLIĞI YETERSİZ: FBE epoksi astar kalınlığı en az 120 µm olmalıdır!")
+                remarks.append(f"🔴 FBE ASTAR KALINLIĞI YETERSİZ ({coat_req['standard_label']}): En az {req_fbe:.0f} µm (okunan: {parsed_c['fbe_um']:.0f} µm) olmalıdır!")
+            if parsed_c["adhesive_um"] is not None and parsed_c["adhesive_um"] < req_adh - 5.0:
+                status = "NON_COMPLIANT"
+                issue_type = "CRITERIA_VIOLATION"
+                remarks.append(f"🔴 YAPIŞTIRICI (ADHESIVE) KALINLIĞI YETERSİZ ({coat_req['standard_label']}): En az {req_adh:.0f} µm (okunan: {parsed_c['adhesive_um']:.0f} µm) olmalıdır!")
 
         # 2ae. Coating Impact Resistance
         elif test_key == "coating_impact_resistance":
+            coat_std = resolve_coating_standard(pipe_config)
+            coat_req = CoatingEngine.get_standard_requirements(d_mm, coat_std)
             parsed_c = ITPCriteriaParser.parse_coating_criteria(f"{up_crit_lower} {up_name.lower()}")
-            if (parsed_c["impact_j_mm"] is not None and parsed_c["impact_j_mm"] < 4.8) or "< 5" in up_crit_lower:
+            req_imp = coat_req["min_impact_j_per_mm"]
+            if (parsed_c["impact_j_mm"] is not None and parsed_c["impact_j_mm"] < req_imp - 0.2) or "< 5" in up_crit_lower:
                 status = "NON_COMPLIANT"
                 issue_type = "CRITERIA_VIOLATION"
-                remarks.append("🔴 KAPLAMA DARBE DİRENCİ YETERSİZ: BOTAŞ 5410 R1 uyarınca darbe enerjisi en az 5.0 J/mm (veya 7.0 J/mm) olmalıdır!")
+                remarks.append(f"🔴 KAPLAMA DARBE DİRENCİ YETERSİZ ({coat_req['standard_label']}): Darbe enerjisi en az {req_imp:.1f} J/mm olmalıdır!")
 
         # 2af. Coating Holiday Test
         elif test_key == "coating_holiday_test":
+            coat_std = resolve_coating_standard(pipe_config)
+            coat_req = CoatingEngine.get_standard_requirements(d_mm, coat_std)
             parsed_c = ITPCriteriaParser.parse_coating_criteria(f"{up_crit_lower} {up_name.lower()}")
-            if (parsed_c["holiday_kv"] is not None and parsed_c["holiday_kv"] < 24.0) or re.search(r'(?<![\d.])\b(?:15|10|5)\s{0,3}kv\b(?!\s*/\s*mm)', up_crit_lower):
+            req_kv = coat_req["required_holiday_kv"]
+            if (parsed_c["holiday_kv"] is not None and parsed_c["holiday_kv"] < req_kv - 0.5) or (
+                req_kv >= 24.0 and re.search(r'(?<![\d.])\b(?:15|10|5)\s{0,3}kv\b(?!\s*/\s*mm)', up_crit_lower)
+            ):
                 status = "NON_COMPLIANT"
                 issue_type = "CRITERIA_VIOLATION"
-                remarks.append("🔴 HOLIDAY TEST GERİLİMİ HATALI: BOTAŞ 5410 R1 uyarınca test gerilimi 25.000 Volt (25 kV) olmalı ve kesinlikle kıvılcım/delik oluşmamalıdır!")
+                remarks.append(f"🔴 HOLIDAY TEST GERİLİMİ HATALI ({coat_req['standard_label']}): Test gerilimi en az {req_kv:.1f} kV olmalı ve kıvılcım oluşmamalıdır!")
 
         # 2ag. Coating Peel Adhesion
         elif test_key == "coating_peel_adhesion":
+            coat_std = resolve_coating_standard(pipe_config)
+            coat_req = CoatingEngine.get_standard_requirements(d_mm, coat_std)
             parsed_c = ITPCriteriaParser.parse_coating_criteria(f"{up_crit_lower} {up_name.lower()}")
-            if (parsed_c["peel_n_mm"] is not None and parsed_c["peel_n_mm"] < 14.5) or "< 100" in up_crit_lower:
+            req_peel_n_mm = coat_req["min_peel_23c_n_cm"] / 10.0
+            if (parsed_c["peel_n_mm"] is not None and parsed_c["peel_n_mm"] < req_peel_n_mm - 0.5) or (
+                req_peel_n_mm >= 14.5 and "< 100" in up_crit_lower
+            ):
                 status = "NON_COMPLIANT"
                 issue_type = "CRITERIA_VIOLATION"
-                remarks.append("🔴 SOYULMA MUKAVEMETİ YETERSİZ: BOTAŞ 5410 R1 uyarınca 23 °C'de yapışma direnci en az 150 N/cm (veya 15 N/mm) olmalıdır!")
+                remarks.append(f"🔴 SOYULMA MUKAVEMETİ YETERSİZ ({coat_req['standard_label']}): 23 °C'de yapışma direnci en az {coat_req['min_peel_23c_n_cm']:.0f} N/cm ({req_peel_n_mm:.1f} N/mm) olmalıdır!")
 
         # 2ah. Coating Cathodic Disbondment (CD)
         elif test_key == "coating_cathodic_disbondment":
-            if re.search(r"(?:>|\b)(?:1[0-9]|2[0-9])\s*mm", up_crit_lower) or any(k in up_crit_lower for k in ("> 10 mm", "> 12 mm", "> 15 mm")):
+            coat_std = resolve_coating_standard(pipe_config)
+            coat_req = CoatingEngine.get_standard_requirements(d_mm, coat_std)
+            parsed_c = ITPCriteriaParser.parse_coating_criteria(f"{up_crit_lower} {up_name.lower()}")
+            max_cd = coat_req["max_cd_radius_mm"]
+            if (parsed_c["cd_radius_mm"] is not None and parsed_c["cd_radius_mm"] > max_cd + 0.05) or any(
+                k in up_crit_lower for k in ("> 10 mm", "> 12 mm", "> 15 mm")
+            ):
                 status = "NON_COMPLIANT"
                 issue_type = "CRITERIA_VIOLATION"
-                remarks.append("🔴 KATODİK SOYULMA LİMİTİ AŞILDI: ISO 21809-1 ve BOTAŞ uyarınca 28 gün (20 °C) / 24 saat (65 °C) katodik soyulma yarıçapı azami 7.0 mm olabilir!")
+                remarks.append(f"🔴 KATODİK SOYULMA LİMİTİ AŞILDI ({coat_req['standard_label']}): CD yarıçapı azami {max_cd:.1f} mm olmalıdır!")
 
         # 2ai. Coating Surface Preparation & Blasting
         elif test_key == "coating_surface_prep_blasting":
-            if re.search(r'\bsa\s{0,2}(?:1(?:\.0)?|2(?:\.0)?)\b(?!\.5|,5|½|\s{0,2}(?:½|1/2))', up_crit_lower) or any(k in up_crit_lower for k in ("> 25 mg/m2", "> 30 mg/m2", "> 120 µm")):
+            coat_std = resolve_coating_standard(pipe_config)
+            coat_req = CoatingEngine.get_standard_requirements(d_mm, coat_std)
+            parsed_c = ITPCriteriaParser.parse_coating_criteria(f"{up_crit_lower} {up_name.lower()}")
+            bad_sa = bool(re.search(r'\bsa\s{0,2}(?:1(?:\.0)?|2(?:\.0)?)\b(?!\.5|,5|½|\s{0,2}(?:½|1/2))', up_crit_lower))
+            bad_salt = (parsed_c["salt_mg_m2"] is not None and parsed_c["salt_mg_m2"] > coat_req["max_salt_mg_m2"] + 0.5) or any(
+                k in up_crit_lower for k in ("> 25 mg/m2", "> 30 mg/m2")
+            )
+            bad_rz = (
+                (parsed_c["roughness_rz_min_um"] is not None and parsed_c["roughness_rz_min_um"] < coat_req["min_rz_um"] - 5.0)
+                or (parsed_c["roughness_rz_max_um"] is not None and parsed_c["roughness_rz_max_um"] > coat_req["max_rz_um"] + 5.0)
+                or "> 120 µm" in up_crit_lower
+            )
+            if bad_sa or bad_salt or bad_rz:
                 status = "NON_COMPLIANT"
                 issue_type = "CRITERIA_VIOLATION"
-                remarks.append("🔴 KUMLAMA YÜZEY TEMİZLİĞİ YETERSİZ: Temizlik min Sa 2½, pürüzlülük Rz 60-100 µm ve tuz miktarı max 20 mg/m² (2 µg/cm²) olmalıdır!")
+                remarks.append(
+                    f"🔴 KUMLAMA / YÜZEY HAZIRLIĞI UYGUNSUZ ({coat_req['standard_label']}): Min Sa 2½, Rz {coat_req['min_rz_um']:.0f}-{coat_req['max_rz_um']:.0f} µm ve tuz ≤ {coat_req['max_salt_mg_m2']:.0f} mg/m² olmalıdır!"
+                )
 
         # 2aj. Coating Indentation
         elif test_key == "coating_indentation":
-            if re.search(r"(?:>|\b)(?:0\.[4-9]|1\.[0-9])\s*mm", up_crit_lower) or any(k in up_crit_lower for k in ("> 0.4 mm", "> 0.5 mm", "0.5 mm", "0.6 mm")):
+            coat_std = resolve_coating_standard(pipe_config)
+            coat_req = CoatingEngine.get_standard_requirements(d_mm, coat_std)
+            parsed_c = ITPCriteriaParser.parse_coating_criteria(f"{up_crit_lower} {up_name.lower()}")
+            bad_23 = parsed_c["indent_23c_mm"] is not None and parsed_c["indent_23c_mm"] > coat_req["max_indent_23c_mm"] + 0.01
+            bad_50 = parsed_c["indent_50c_mm"] is not None and parsed_c["indent_50c_mm"] > coat_req["max_indent_50c_mm"] + 0.01
+            if bad_23 or bad_50:
                 status = "NON_COMPLIANT"
                 issue_type = "CRITERIA_VIOLATION"
-                remarks.append("🔴 DELİCİ UÇ BATMA LİMİTİ AŞILDI: 23 °C'de batma derinliği max 0.20 mm, 50 °C'de max 0.30 mm olmalıdır!")
+                remarks.append(
+                    f"🔴 DELİCİ UÇ BATMA LİMİTİ AŞILDI ({coat_req['standard_label']}): 23 °C ≤ {coat_req['max_indent_23c_mm']:.2f} mm, 50 °C ≤ {coat_req['max_indent_50c_mm']:.2f} mm olmalıdır!"
+                )
+
+        # 2aj-2. Coating Cutback & PE Bevel
+        elif test_key == "coating_cutback_bevel":
+            coat_std = resolve_coating_standard(pipe_config)
+            coat_req = CoatingEngine.get_standard_requirements(d_mm, coat_std)
+            parsed_c = ITPCriteriaParser.parse_coating_criteria(f"{up_crit_lower} {up_name.lower()}")
+            cb_min, cb_max = parsed_c["cutback_min_mm"], parsed_c["cutback_max_mm"]
+            if (cb_min is not None and cb_min < coat_req["cutback_min_mm"] - 5.0) or (cb_max is not None and cb_max > coat_req["cutback_max_mm"] + 5.0):
+                status = "NON_COMPLIANT"
+                issue_type = "CRITERIA_VIOLATION"
+                remarks.append(
+                    f"🔴 CUTBACK MESAFESİ UYGUNSUZ ({coat_req['standard_label']}): {coat_req['cutback_min_mm']:.0f}-{coat_req['cutback_max_mm']:.0f} mm aralığında olmalıdır!"
+                )
+            max_pe_deg = 50.0 if coat_std == "BOTAS_5410" else 30.0
+            if parsed_c["pe_bevel_max_deg"] is not None and parsed_c["pe_bevel_max_deg"] > max_pe_deg:
+                status = "NON_COMPLIANT"
+                issue_type = "CRITERIA_VIOLATION"
+                remarks.append(f"🔴 PE PAH AÇISI YÜKSEK ({coat_req['standard_label']}): PE pah açısı azami {max_pe_deg:.0f}° ({coat_req['pe_bevel_deg_range']}) olabilir!")
+
+        # 2aj-3. Coating Repair Rules
+        elif test_key == "coating_repair_rules":
+            coat_std = resolve_coating_standard(pipe_config)
+            coat_req = CoatingEngine.get_standard_requirements(d_mm, coat_std)
+            parsed_c = ITPCriteriaParser.parse_coating_criteria(f"{up_crit_lower} {up_name.lower()}")
+            bad_cnt = parsed_c["max_repairs_per_pipe"] is not None and parsed_c["max_repairs_per_pipe"] > coat_req["max_repairs_per_pipe"]
+            bad_single = parsed_c["max_single_repair_cm2"] is not None and parsed_c["max_single_repair_cm2"] > coat_req["max_single_repair_cm2"]
+            bad_tot = parsed_c["max_total_repair_cm2"] is not None and parsed_c["max_total_repair_cm2"] > coat_req["max_total_repair_cm2"]
+            bad_ov = parsed_c["min_patch_overlap_mm"] is not None and parsed_c["min_patch_overlap_mm"] < coat_req["min_patch_overlap_mm"]
+            if bad_cnt or bad_single or bad_tot or bad_ov:
+                status = "NON_COMPLIANT"
+                issue_type = "CRITERIA_VIOLATION"
+                remarks.append(
+                    f"🔴 KAPLAMA TAMİR LİMİTİ İHLALİ ({coat_req['standard_label']}): Boru başı max {coat_req['max_repairs_per_pipe']} tamir, tek ≤ {coat_req['max_single_repair_cm2']:.0f} cm², toplam ≤ {coat_req['max_total_repair_cm2']:.0f} cm², bindirme ≥ {coat_req['min_patch_overlap_mm']:.0f} mm!"
+                )
 
         # 2ak. Flattening Test
         elif test_key == "flattening":

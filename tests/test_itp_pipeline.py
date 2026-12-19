@@ -984,6 +984,85 @@ class TestITPPipelineStep1A(unittest.TestCase):
         self.assertTrue(len(tr_keys) >= 20)
         self.assertEqual(tr_keys, en_keys)
 
+    def test_phase6_itp_coating_standard_selection_and_numeric_checks(self):
+        # 1. Diameter & standard differentiation on 48" pipe with "Min 3.0 mm total 3LPE"
+        cfg_48 = {
+            "diameter_mm": 1219.0,
+            "diameter_inch": '48"',
+            "wall_thickness_mm": 14.3,
+            "material_grade": "X65",
+            "manufacturing_process": "SAWH",
+            "psl_level": "PSL2",
+            "scope_mode": "COATING_ONLY",
+        }
+        thk_30 = [{"test_name": "3LPE Kaplama Kalınlığı", "test_frequency": "Her boru (%100)", "acceptance_criteria": "Min 3.0 mm toplam 3LPE, FBE ≥ 120 µm, Yapıştırıcı ≥ 120 µm"}]
+        thk_25 = [{"test_name": "3LPE Kaplama Kalınlığı", "test_frequency": "Her boru (%100)", "acceptance_criteria": "Min 2.5 mm toplam 3LPE"}]
+
+        a_botas_30 = ITPAuditEngine.audit_itp(thk_30, dict(cfg_48, coating_standard="BOTAS_5410"))
+        self.assertEqual(next(r for r in a_botas_30["audit_rows"] if r["test_key"] == "coating_thickness_3lpe")["status"], "COMPLIANT")
+
+        a_din_sv_30 = ITPAuditEngine.audit_itp(thk_30, dict(cfg_48, coating_standard="DIN_30670_SV"))
+        self.assertEqual(next(r for r in a_din_sv_30["audit_rows"] if r["test_key"] == "coating_thickness_3lpe")["status"], "NON_COMPLIANT")
+
+        a_iso_b3_30 = ITPAuditEngine.audit_itp(thk_30, dict(cfg_48, coating_standard="ISO_21809_1_B3"))
+        self.assertEqual(next(r for r in a_iso_b3_30["audit_rows"] if r["test_key"] == "coating_thickness_3lpe")["status"], "NON_COMPLIANT")
+
+        a_din_nn_25 = ITPAuditEngine.audit_itp(thk_25, dict(cfg_48, coating_standard="DIN_30670_NN"))
+        self.assertEqual(next(r for r in a_din_nn_25["audit_rows"] if r["test_key"] == "coating_thickness_3lpe")["status"], "COMPLIANT")
+        a_botas_25 = ITPAuditEngine.audit_itp(thk_25, dict(cfg_48, coating_standard="BOTAS_5410"))
+        self.assertEqual(next(r for r in a_botas_25["audit_rows"] if r["test_key"] == "coating_thickness_3lpe")["status"], "NON_COMPLIANT")
+
+        # 2. Small-diameter (8") Holiday voltage: 15 kV passes ISO B2 (5 + 5*2.0 = 15 kV), fails BOTAS_5410 (25 kV)
+        cfg_8 = dict(cfg_48, diameter_mm=219.1, diameter_inch='8"', wall_thickness_mm=6.4)
+        hol_15 = [{"test_name": "Holiday Testi", "test_frequency": "Her boru (%100)", "acceptance_criteria": "15 kV sıfır kıvılcım"}]
+        self.assertEqual(
+            next(r for r in ITPAuditEngine.audit_itp(hol_15, dict(cfg_8, coating_standard="BOTAS_5410"))["audit_rows"] if r["test_key"] == "coating_holiday_test")["status"],
+            "NON_COMPLIANT",
+        )
+        self.assertEqual(
+            next(r for r in ITPAuditEngine.audit_itp(hol_15, dict(cfg_8, coating_standard="ISO_21809_1_B2"))["audit_rows"] if r["test_key"] == "coating_holiday_test")["status"],
+            "COMPLIANT",
+        )
+
+        # 3. Adhesive, CD (8 mm), Indentation (0.25 mm @ 23°C), Cutback (140 mm), Repair, Salt & Rz
+        bad_rows = [
+            {"test_name": "3LPE Kaplama Kalınlığı", "test_frequency": "Her boru (%100)", "acceptance_criteria": "Toplam 3.2 mm, FBE 130 µm, Yapıştırıcı 90 µm"},
+            {"test_name": "Katodik Soyulma (CD Test)", "test_frequency": "1 / sipariş", "acceptance_criteria": "20°C 28 gün max 8.0 mm"},
+            {"test_name": "Delici Uca Batma (Indentation)", "test_frequency": "1 / PE partisi", "acceptance_criteria": "23°C max 0.25 mm"},
+            {"test_name": "Cutback Mesafesi", "test_frequency": "Her boru (%100)", "acceptance_criteria": "Cutback 140 mm, PE pah 25°"},
+            {"test_name": "Kaplama Kusur Tamiri", "test_frequency": "Her tamir", "acceptance_criteria": "Max 5 tamir/boru, tekil 40 cm2, toplam 250 cm2, bindirme 30 mm"},
+            {"test_name": "Kumlama Yüzey Hazırlığı", "test_frequency": "Her boru (%100)", "acceptance_criteria": "Sa 2.5, Rz 30-125 µm, Tuz 30 mg/m2"},
+        ]
+        botas_audit = {r["test_key"]: r["status"] for r in ITPAuditEngine.audit_itp(bad_rows, dict(cfg_48, coating_standard="BOTAS_5410"))["audit_rows"]}
+        for key in (
+            "coating_thickness_3lpe",
+            "coating_cathodic_disbondment",
+            "coating_indentation",
+            "coating_cutback_bevel",
+            "coating_repair_rules",
+            "coating_surface_prep_blasting",
+        ):
+            self.assertEqual(botas_audit[key], "NON_COMPLIANT", msg=f"Expected {key} NON_COMPLIANT under BOTAS_5410")
+
+        # Cutback 140 mm is within DIN 30670 N-n range (100-150 mm)
+        din_cb = ITPAuditEngine.audit_itp(
+            [{"test_name": "Cutback Mesafesi", "test_frequency": "Her boru (%100)", "acceptance_criteria": "Cutback 140 mm, PE pah 25°"}],
+            dict(cfg_48, coating_standard="DIN_30670_NN"),
+        )
+        self.assertEqual(next(r for r in din_cb["audit_rows"] if r["test_key"] == "coating_cutback_bevel")["status"], "COMPLIANT")
+
+        # 4. Metadata auto-detection & upload route override + UI selectors
+        m_botas = UnlimitedOCREngine.detect_itp_metadata("BOTAŞ 5410 Rev 1 3LPE ITP", [], "botas.pdf")
+        m_iso = UnlimitedOCREngine.detect_itp_metadata("ISO 21809-1 Class B3 3LPE Coating ITP", [], "iso.pdf")
+        m_din = UnlimitedOCREngine.detect_itp_metadata("DIN 30670 External PE Coating ITP", [], "din.pdf")
+        self.assertEqual(m_botas["detected_coating_standard"], "BOTAS_5410")
+        self.assertEqual(m_iso["detected_coating_standard"], "ISO_21809_1_B3")
+        self.assertEqual(m_din["detected_coating_standard"], "DIN_30670_NN")
+
+        html = self.client.get("/").text
+        self.assertIn('id="itp-coating-standard-select"', html)
+        self.assertIn('id="itp-override-coating-standard"', html)
+
 
 if __name__ == "__main__":
     unittest.main()

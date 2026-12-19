@@ -1171,6 +1171,24 @@ class UnlimitedOCREngine:
         std_type = "BOTAŞ" if has_botas else "API"
         std_label = "BOTAŞ (5120 R7 + 5410 R1)" if has_botas else ("API Spec 5L (47th / 46th Edition)" if has_api5l else "API Spec 5L")
 
+        from core.coating_engine import CoatingEngine
+
+        reinforced_cues = (
+            "b3", "class b3", "sinif b3", "s-v", "n-v", "tip v",
+            "reinforced", "yukseltilmis", "guclendirilmis", "heavy duty", "7 j/mm",
+        )
+        combined_folded = norm_tr(combined_text, ascii_fold=True)
+        is_reinf = any(c in combined_folded for c in reinforced_cues)
+        if has_botas:
+            coating_std = "BOTAS_5410"
+        elif has_iso21809:
+            coating_std = "ISO_21809_1_B3" if is_reinf else "ISO_21809_1_B2"
+        elif has_din30670:
+            coating_std = "DIN_30670_SV" if is_reinf else "DIN_30670_NN"
+        else:
+            coating_std = "ISO_21809_1_B2"
+        coating_std_label = CoatingEngine.STANDARD_PROFILES[coating_std]["label"]
+
         # 2. Scope / Discipline Detection
         coating_kw = tuple(norm_tr(k) for k in ("kaplama", "kumlama", "holiday", "peel", "soyulma", "darbe", "indentation", "katodik", "cutback", "cut back", "fbe", "3lpe", "hdpe", "boyasız", "yama"))
         bare_kw = tuple(norm_tr(k) for k in ("çekme", "akma", "tensile", "yield", "cvn", "çentik", "dwtt", "flattening", "yassıltma", "ezme", "hidrostatik", "hydrostatic", "laminasyon", "çapak", "normalizasyon"))
@@ -1379,12 +1397,15 @@ class UnlimitedOCREngine:
             v["manufacturing_process"] = process
             v["psl_level"] = psl
             v["standard_type"] = std_type
+            v["coating_standard"] = coating_std
 
         return {
             "customer": customer,
             "project_name": project_name.title(),
             "detected_standard": std_type,
             "detected_standard_label": std_label,
+            "detected_coating_standard": coating_std,
+            "detected_coating_standard_label": coating_std_label,
             "detected_scope_mode": scope_mode,
             "detected_scope_label": scope_label,
             "detected_process": process,

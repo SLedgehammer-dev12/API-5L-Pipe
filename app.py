@@ -1377,6 +1377,7 @@ async def upload_and_audit_itp(
         ("diameter_inch", "detected_diameter_inch"),
         ("wall_thickness_mm", "detected_wall_thickness_mm"),
         ("delivery_condition", "detected_delivery_condition"),
+        ("coating_standard", "detected_coating_standard"),
     ):
         if det_k in detected_meta and (k not in effective_config or effective_config.get(k) in (None, "", "auto", "default")):
             effective_config[k] = detected_meta[det_k]

@@ -225,20 +225,33 @@ class ITPCriteriaParser:
     def parse_coating_criteria(cls, text: str) -> Dict[str, Optional[float]]:
         """
         Extracts 3LPE coating parameters:
-        thickness (mm/µm), holiday voltage (kV), peel strength (N/mm or N/cm),
-        impact resistance (J/mm), blasting cleanliness (Sa 2.5), roughness Rz (µm).
+        thickness (mm/µm), FBE & adhesive (µm), holiday voltage (kV), peel strength,
+        impact resistance, salt (mg/m²), Rz (µm), CD (mm), indentation (mm),
+        cutback & bevel angle, and coating repair limits.
         """
         t = (text or "").lower().replace(",", ".")
         res: Dict[str, Optional[float]] = {
             "thickness_mm": None,
             "total_pe_mm": None,
             "fbe_um": None,
+            "adhesive_um": None,
             "holiday_kv": None,
             "holiday_kv_per_mm": None,
             "peel_n_mm": None,
             "impact_j_mm": None,
             "roughness_rz_min_um": None,
-            "roughness_rz_max_um": None
+            "roughness_rz_max_um": None,
+            "salt_mg_m2": None,
+            "cd_radius_mm": None,
+            "indent_23c_mm": None,
+            "indent_50c_mm": None,
+            "cutback_min_mm": None,
+            "cutback_max_mm": None,
+            "pe_bevel_max_deg": None,
+            "max_repairs_per_pipe": None,
+            "max_single_repair_cm2": None,
+            "max_total_repair_cm2": None,
+            "min_patch_overlap_mm": None,
         }
 
         m_fbe_um = re.search(r'(?:fbe|epoksi|epoxy|astar)[^\d]{0,20}(\d+(?:\.\d+)?)\s{0,3}(?:µm|um|mikron|micron)', t)
@@ -248,6 +261,14 @@ class ITPCriteriaParser:
             m_fbe_mm = re.search(r'(?:fbe|epoksi|epoxy|astar)[^\d]{0,20}(\d+(?:\.\d+)?)\s{0,3}mm\b(?!\s*/)', t)
             if m_fbe_mm and float(m_fbe_mm.group(1)) < 1.0:
                 res["fbe_um"] = float(m_fbe_mm.group(1)) * 1000.0
+
+        m_adh_um = re.search(r'(?:yapıştırıcı|yapistirici|yapışkan|yapiskan|adhesive|kopolimer|copolymer)[^\d]{0,20}(\d+(?:\.\d+)?)\s{0,3}(?:µm|um|mikron|micron)', t)
+        if m_adh_um:
+            res["adhesive_um"] = float(m_adh_um.group(1))
+        else:
+            m_adh_mm = re.search(r'(?:yapıştırıcı|yapistirici|yapışkan|yapiskan|adhesive|kopolimer|copolymer)[^\d]{0,20}(\d+(?:\.\d+)?)\s{0,3}mm\b(?!\s*/)', t)
+            if m_adh_mm and float(m_adh_mm.group(1)) < 1.0:
+                res["adhesive_um"] = float(m_adh_mm.group(1)) * 1000.0
 
         m_exp_pe = re.search(
             r'(?:toplam(?:\s{1,3}(?:kalınlık|kalinlik|pe|3lpe|hdpe|kaplama))?|total(?:\s{1,3}(?:thickness|pe|3lpe|hdpe|coating))?|pe(?:\s{1,3}(?:kaplama|kalınlık|kalinlik|thickness))?|3lpe|hdpe|polietilen|polyethylene)[^\d/]{0,25}(\d+(?:\.\d+)?)\s{0,3}mm\b(?!\s*/)',
@@ -315,6 +336,73 @@ class ITPCriteriaParser:
             res["roughness_rz_min_um"] = float(m_rz.group(1))
             if m_rz.group(2):
                 res["roughness_rz_max_um"] = float(m_rz.group(2))
+
+        m_salt = re.search(r'(?:tuz|salt|klorür|klorur|chloride|bresle)[^\d]{0,20}(?:<=|≤|<|max\.?|azami)?[\s:=]{0,4}(\d+(?:\.\d+)?)\s{0,3}(mg\s*/\s*m[²2]|µg\s*/\s*cm[²2]|ug\s*/\s*cm[²2])', t)
+        if m_salt:
+            s_val = float(m_salt.group(1))
+            if "cm" in m_salt.group(2):
+                s_val *= 10.0
+            res["salt_mg_m2"] = s_val
+
+        m_cd = re.search(r'(?:katodik|cathodic|\bcd\b|disbond\w*|soyulma\s{1,3}yarıçap\w*|yarıçap\w*|radius)[^\d]{0,30}(?:<=|≤|<|max\.?|azami)?[\s:=]{0,4}(\d+(?:\.\d+)?)\s{0,3}mm\b', t)
+        if m_cd:
+            res["cd_radius_mm"] = float(m_cd.group(1))
+        elif any(k in t for k in ("katodik", "cathodic", "disbond", " cd ")):
+            m_cd2 = re.search(r'(?:<=|≤|<|max\.?|azami)\s{0,4}(\d+(?:\.\d+)?)\s{0,3}mm\b', t)
+            if m_cd2:
+                res["cd_radius_mm"] = float(m_cd2.group(1))
+
+        m_i23 = re.search(r'23(?:\s{0,2}±\s{0,2}2)?\s{0,2}°?\s{0,2}c[^\d]{0,25}(?:<=|≤|<|max\.?|azami)?[\s:=]{0,4}(\d+(?:\.\d+)?)\s{0,3}mm\b', t)
+        if m_i23:
+            res["indent_23c_mm"] = float(m_i23.group(1))
+        m_i50 = re.search(r'50(?:\s{0,2}±\s{0,2}2)?\s{0,2}°?\s{0,2}c[^\d]{0,25}(?:<=|≤|<|max\.?|azami)?[\s:=]{0,4}(\d+(?:\.\d+)?)\s{0,3}mm\b', t)
+        if m_i50:
+            res["indent_50c_mm"] = float(m_i50.group(1))
+        if res["indent_23c_mm"] is None and res["indent_50c_mm"] is None and any(k in t for k in ("batma", "indent", "penetrasyon", "penetration")):
+            m_ind = re.search(r'(?:<=|≤|<|max\.?|azami)?[\s:=]{0,4}(0\.\d+|1\.\d+)\s{0,3}mm\b', t)
+            if m_ind:
+                res["indent_23c_mm"] = float(m_ind.group(1))
+
+        m_cb_rng = re.search(r'(?:cut[- ]?back|kaplamasız|kaplamasiz)[^\d]{0,25}(\d+(?:\.\d+)?)\s{0,3}[-–]\s{0,3}(\d+(?:\.\d+)?)\s{0,3}mm\b', t)
+        if m_cb_rng:
+            res["cutback_min_mm"] = float(m_cb_rng.group(1))
+            res["cutback_max_mm"] = float(m_cb_rng.group(2))
+        else:
+            m_cb_one = re.search(r'(?:cut[- ]?back|kaplamasız|kaplamasiz)[^\d]{0,25}(\d+(?:\.\d+)?)\s{0,3}mm\b', t)
+            if m_cb_one:
+                cb_v = float(m_cb_one.group(1))
+                res["cutback_min_mm"] = cb_v
+                res["cutback_max_mm"] = cb_v
+
+        m_bevel = re.search(r'(?:pah|bevel|açı|aci|chamfer)[^\d]{0,25}(?:\d+\s{0,2}°?\s{0,2}[-–]\s{0,2})?(\d+(?:\.\d+)?)\s{0,2}(?:°|deg\b|derece)', t)
+        if m_bevel:
+            deg_v = float(m_bevel.group(1))
+            if 5.0 <= deg_v <= 90.0:
+                res["pe_bevel_max_deg"] = deg_v
+
+        m_rep_cnt = re.search(r'(?:max\.?|azami|en\s{1,3}fazla|≤|<=)?\s{0,3}(\d+)\s{0,3}(?:adet\s{1,3})?(?:tamir|onarım|onarim|repair)', t)
+        if m_rep_cnt:
+            cnt_v = float(m_rep_cnt.group(1))
+            if 1.0 <= cnt_v <= 50.0:
+                res["max_repairs_per_pipe"] = cnt_v
+
+        m_rep_s = re.search(r'(?:tek|tekil|single)[^\d]{0,20}(?:<=|≤|<|max\.?|azami)?[\s:=]{0,4}(\d+(?:\.\d+)?)\s{0,3}(cm[²2]|mm[²2])', t)
+        if m_rep_s:
+            sv = float(m_rep_s.group(1))
+            if "mm" in m_rep_s.group(2):
+                sv /= 100.0
+            res["max_single_repair_cm2"] = sv
+
+        m_rep_t = re.search(r'(?:toplam|total)[^\d]{0,20}(?:<=|≤|<|max\.?|azami)?[\s:=]{0,4}(\d+(?:\.\d+)?)\s{0,3}(cm[²2]|mm[²2])', t)
+        if m_rep_t:
+            tv = float(m_rep_t.group(1))
+            if "mm" in m_rep_t.group(2):
+                tv /= 100.0
+            res["max_total_repair_cm2"] = tv
+
+        m_ov = re.search(r'(?:bindirme|overlap)[^\d]{0,20}(?:>=|≥|>|min\.?|asgari)?[\s:=]{0,4}(\d+(?:\.\d+)?)\s{0,3}mm\b', t)
+        if m_ov:
+            res["min_patch_overlap_mm"] = float(m_ov.group(1))
 
         return res
 

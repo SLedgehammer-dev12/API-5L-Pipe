@@ -4872,11 +4872,13 @@ function setupITPAuditUI() {
             }
             const stdVal = document.getElementById("itp-override-standard")?.value || "BOTAŞ";
             const scopeVal = document.getElementById("itp-override-scope")?.value || "COMBINED";
+            const coatStdVal = document.getElementById("itp-override-coating-standard")?.value || "BOTAS_5410";
 
             const updatedConfig = Object.assign({}, currentITPEffectiveConfig || {}, {
                 standard_type: stdVal.startsWith("API") ? "API" : stdVal,
                 psl_level: stdVal === "API_PSL1" ? "PSL1" : "PSL2",
-                scope_mode: scopeVal
+                scope_mode: scopeVal,
+                coating_standard: coatStdVal
             });
 
             btnReAudit.disabled = true;
@@ -4893,8 +4895,12 @@ function setupITPAuditUI() {
                 if (res.status === "success" && res.audit_result) {
                     currentITPAuditResult = res.audit_result;
                     currentITPEffectiveConfig = updatedConfig;
+                    const elCoatLbl = document.getElementById("itp-det-coating-label");
+                    if (elCoatLbl) {
+                        elCoatLbl.innerText = res.audit_result.pipe_summary?.coating_standard_label || coatStdVal;
+                    }
                     renderITPAuditResult(res.audit_result);
-                    showToast(`Denetim '${stdVal}' standardı ve '${scopeVal}' kapsamına göre güncellendi!`, "success");
+                    showToast(`Denetim '${stdVal}', '${coatStdVal}' ve '${scopeVal}' kapsamına göre güncellendi!`, "success");
                 }
             } catch (err) {
                 showToast("Yeniden denetim hatası: " + err.message, "error");
@@ -5063,14 +5069,17 @@ function renderITPAlignmentPanel(meta, effectiveConfig) {
     const elStd = document.getElementById("itp-det-standard-label");
     const elScope = document.getElementById("itp-det-scope-label");
     const elPipe = document.getElementById("itp-det-pipe-label");
+    const elCoat = document.getElementById("itp-det-coating-label");
     const selStd = document.getElementById("itp-override-standard");
     const selScope = document.getElementById("itp-override-scope");
+    const selCoatStd = document.getElementById("itp-override-coating-standard");
 
     if (elConf) elConf.innerText = `%${meta.confidence_score || 95} Güven`;
     if (elCust) elCust.innerText = `Müşteri: ${meta.customer || 'BOTAŞ'}`;
     if (elProj) elProj.innerText = meta.project_name || 'BOTAŞ Doğalgaz Boru Hattı Projesi';
     if (elStd) elStd.innerText = meta.detected_standard_label || meta.detected_standard || 'BOTAŞ';
     if (elScope) elScope.innerText = meta.detected_scope_label || meta.detected_scope_mode || 'Bütünsel';
+    if (elCoat) elCoat.innerText = meta.detected_coating_standard_label || effectiveConfig?.coating_standard || 'BOTAŞ 5410 R1';
 
     const dStr = meta.detected_diameter_inch || `${meta.detected_diameter_mm} mm`;
     const tStr = meta.detected_wall_thickness_mm ? `${meta.detected_wall_thickness_mm} mm` : '';
@@ -5086,6 +5095,9 @@ function renderITPAlignmentPanel(meta, effectiveConfig) {
     }
     if (selScope && effectiveConfig) {
         selScope.value = effectiveConfig.scope_mode || 'COMBINED';
+    }
+    if (selCoatStd) {
+        selCoatStd.value = effectiveConfig?.coating_standard || meta.detected_coating_standard || 'BOTAS_5410';
     }
 }
 
@@ -5232,8 +5244,12 @@ async function startITPAudit(file = null, useDemo = false) {
     } else if (selectedVal !== "auto" && activeProject.pipes && activeProject.pipes.length > 0) {
         const pipeIdx = parseInt(selectedVal, 10);
         if (!isNaN(pipeIdx) && activeProject.pipes[pipeIdx]) {
-            pipeConfig = activeProject.pipes[pipeIdx];
+            pipeConfig = Object.assign({}, activeProject.pipes[pipeIdx]);
         }
+    }
+    const coatStdSelVal = document.getElementById("itp-coating-standard-select")?.value || "auto";
+    if (coatStdSelVal !== "auto") {
+        pipeConfig = Object.assign({}, pipeConfig, { coating_standard: coatStdSelVal });
     }
 
     if (currentITPAbortController) {

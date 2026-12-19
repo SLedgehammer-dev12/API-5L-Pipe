@@ -16,17 +16,27 @@ _DENSITY_ADH_KG_M3 = 930.0
 _DENSITY_HDPE_KG_M3 = 950.0
 
 
-def _normal_thickness_tier(diameter_mm: float) -> float:
-    """Base Normal-class 3LPE total thickness (mm) by outer diameter per DIN 30670 / ISO 21809-1."""
+_THICKNESS_TIERS_MM = {
+    # Exact published per-standard 3LPE thickness tiers: (D<=114.3, <=273.1, <508.0, <812.8, >=812.8)
+    "BOTAS_5410": (2.5, 2.7, 2.9, 3.0, 3.0),
+    "DIN_30670_NN": (1.8, 2.0, 2.2, 2.5, 2.5),
+    "DIN_30670_SV": (2.5, 2.7, 2.9, 3.2, 3.2),
+    "ISO_21809_1_B2": (1.8, 2.0, 2.2, 2.5, 3.0),
+    "ISO_21809_1_B3": (2.5, 2.7, 2.9, 3.2, 3.7),
+}
+
+
+def _standard_min_thickness_mm(diameter_mm: float, std_key: str) -> float:
+    tiers = _THICKNESS_TIERS_MM.get(std_key, _THICKNESS_TIERS_MM["BOTAS_5410"])
     if diameter_mm <= 114.3:
-        return 1.8
+        return tiers[0]
     if diameter_mm <= 273.1:
-        return 2.0
+        return tiers[1]
     if diameter_mm < 508.0:
-        return 2.2
+        return tiers[2]
     if diameter_mm < 812.8:
-        return 2.5
-    return 3.0
+        return tiers[3]
+    return tiers[4]
 
 
 class CoatingEngine:
@@ -164,8 +174,7 @@ class CoatingEngine:
             std_key = "BOTAS_5410"
 
         prof = cls.STANDARD_PROFILES[std_key]
-        base_mm = _normal_thickness_tier(d)
-        min_total_mm = round(base_mm + (0.7 if prof["reinforced"] else 0.0), 2)
+        min_total_mm = _standard_min_thickness_mm(d, std_key)
         min_weld_crown_mm = round(min_total_mm * 0.90, 2)
         holiday_kv = (
             float(prof["fixed_holiday_kv"])
@@ -455,3 +464,15 @@ class CoatingEngine:
             "is_compliant": is_compliant,
             "verdict": verdict,
         }
+
+
+def resolve_coating_standard(pipe_config: Optional[Dict[str, Any]]) -> str:
+    """Resolve explicit coating_standard or infer default from standard_type/standard_code."""
+    cfg = pipe_config if isinstance(pipe_config, dict) else {}
+    raw = str(cfg.get("coating_standard") or "").upper().strip()
+    if raw in CoatingEngine.STANDARD_PROFILES:
+        return raw
+    std_type = str(cfg.get("standard_type") or cfg.get("standard_code") or "").upper()
+    if "BOTAŞ" in std_type or "BOTAS" in std_type:
+        return "BOTAS_5410"
+    return "ISO_21809_1_B2"

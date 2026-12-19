@@ -1584,20 +1584,31 @@ def get_comprehensive_itp_specification(pipe_config: Optional[Dict[str, Any]] = 
             "is_mandatory": True,
         })
 
-    # 27. 3LPE / HDPE External Coating Disciplinary Requirements (DIN 30670 / BOTAŞ 5410 R1 / EN 21809-1)
+    # 27. 3LPE / HDPE External Coating Disciplinary Requirements (CoatingEngine: BOTAŞ 5410 R1 / DIN 30670 / ISO 21809-1)
+    from core.coating_engine import CoatingEngine, resolve_coating_standard
+
+    coat_std = resolve_coating_standard(pipe_config)
+    coat_req = CoatingEngine.get_standard_requirements(d_mm, coat_std)
+    coat_lbl = coat_req["standard_label"]
+    coat_ref = coat_req["clause_ref"]
+    min_peel_n_mm = int(round(coat_req["min_peel_23c_n_cm"] / 10.0))
+
     master_list.append({
         "test_key": "coating_surface_prep_blasting",
         "category": "Dış Kaplama (3LPE / HDPE)",
         "test_name": "Yüzey Hazırlığı, Kumlama ve Temizlik (Surface Preparation & Blasting)",
         "standard_frequency": "Her boru (%100 Sa 2.5 görsel) | Pürüzlülük/Toz/Tuz: 4 saatte 1",
         "standard_frequency_en": "Each pipe (100% Sa 2.5) | Rz/Dust/Salt every 4 hours",
-        "standard_acceptance_criteria": "Temizlik: Min Sa 2½ (ISO 8501-1); Pürüzlülük: Rz 60-100 µm; Çiğ noktası +3 °C üzerinde; Toz Sınıfı ≤ 2; Tuz ≤ 20 mg/m² (2 µg/cm²)",
-        "clause_ref": "BOTAŞ 4-NGTL-0-GN-P-002-5410 R1 Madde 5.5 / DIN 30670 / EN 21809-1",
-        "table_ref": "BOTAŞ 5410 R1 / DIN 30670",
+        "standard_acceptance_criteria": (
+            f"Temizlik: Min Sa 2½ (ISO 8501-1); Pürüzlülük: Rz {coat_req['min_rz_um']:.0f}-{coat_req['max_rz_um']:.0f} µm; "
+            f"Çiğ noktası +3 °C üzerinde; Toz Sınıfı ≤ 2; Tuz ≤ {coat_req['max_salt_mg_m2']:.0f} mg/m²"
+        ),
+        "clause_ref": coat_ref,
+        "table_ref": coat_lbl,
         "ndt_method_standard": "ISO 8501-1 (Görsel Karşılaştırma) + Yüzey Profilometresi (Rz) + Bresle Tuz Kiti",
-        "ndt_acceptance_level": "Sa 2.5, Rz 60-100 µm, Toz ≤ Sınıf 2, Tuz ≤ 20 mg/m²",
-        "calculated_target_str": "Min Sa 2.5 | Rz: 60 - 100 µm | Sıcaklık ≥ Çiğ Noktası + 3 °C | Tuz ≤ 20 mg/m²",
-        "calculated_targets": {"min_sa_level": 2.5, "min_rz_um": 60, "max_rz_um": 100, "max_salt_mg_m2": 20.0},
+        "ndt_acceptance_level": f"Sa 2.5, Rz {coat_req['min_rz_um']:.0f}-{coat_req['max_rz_um']:.0f} µm, Tuz ≤ {coat_req['max_salt_mg_m2']:.0f} mg/m²",
+        "calculated_target_str": f"Min Sa 2.5 | Rz: {coat_req['min_rz_um']:.0f} - {coat_req['max_rz_um']:.0f} µm | Sıcaklık ≥ Çiğ Noktası + 3 °C | Tuz ≤ {coat_req['max_salt_mg_m2']:.0f} mg/m²",
+        "calculated_targets": {"min_sa_level": 2.5, "min_rz_um": coat_req["min_rz_um"], "max_rz_um": coat_req["max_rz_um"], "max_salt_mg_m2": coat_req["max_salt_mg_m2"]},
         "is_mandatory": True,
     })
     master_list.append({
@@ -1606,28 +1617,37 @@ def get_comprehensive_itp_specification(pipe_config: Optional[Dict[str, Any]] = 
         "test_name": "3LPE / HDPE Kaplama Kalınlığı (Coating Thickness - FBE/Adhesive/PE)",
         "standard_frequency": "Her boruda (%100 boru boyunca en az 12 nokta + kaynak kepi üzeri 4 nokta)",
         "standard_frequency_en": "100% of pipes (at least 12 readings on body + 4 on weld seam)",
-        "standard_acceptance_criteria": "FBE Astar ≥ 120 µm; Yapıştırıcı ≥ 120 µm; Toplam 3LPE/HDPE ≥ 3.0 mm (3000 µm) (Kaynak kepi üzeri min kalınlıktan max %10 düşük olabilir)",
-        "clause_ref": "BOTAŞ 5410 R1 Madde 5.8 / DIN 30670 Tip S-v (Yükseltilmiş Kalınlık)",
-        "table_ref": "BOTAŞ 5410 R1 Tablo 5 / DIN 30670",
+        "standard_acceptance_criteria": (
+            f"FBE Astar ≥ {coat_req['min_fbe_um']:.0f} µm; Yapıştırıcı ≥ {coat_req['min_adhesive_um']:.0f} µm; "
+            f"Toplam 3LPE/HDPE ≥ {coat_req['min_total_mm']:.1f} mm ({coat_req['min_total_mm'] * 1000:.0f} µm) "
+            f"(Kaynak kepi üzeri min {coat_req['min_weld_crown_mm']:.2f} mm, max %10 düşük)"
+        ),
+        "clause_ref": coat_ref,
+        "table_ref": coat_lbl,
         "ndt_method_standard": "Manyetik/Elektromanyetik Kaplama Kalınlık Ölçer (ISO 2808)",
-        "ndt_acceptance_level": "Toplam PE ≥ 3.0 mm (3000 µm), FBE ≥ 120 µm, Yapıştırıcı ≥ 120 µm",
-        "calculated_target_str": "Toplam 3LPE ≥ 3.0 mm (3000 µm) | FBE ≥ 120 µm | Yapıştırıcı ≥ 120 µm",
-        "calculated_targets": {"min_total_pe_mm": 3.0, "min_fbe_um": 120, "min_adhesive_um": 120},
+        "ndt_acceptance_level": f"Toplam PE ≥ {coat_req['min_total_mm']:.1f} mm, Kaynak ≥ {coat_req['min_weld_crown_mm']:.2f} mm, FBE ≥ {coat_req['min_fbe_um']:.0f} µm",
+        "calculated_target_str": f"Toplam 3LPE ≥ {coat_req['min_total_mm']:.1f} mm | Kaynak ≥ {coat_req['min_weld_crown_mm']:.2f} mm | FBE ≥ {coat_req['min_fbe_um']:.0f} µm | Adh ≥ {coat_req['min_adhesive_um']:.0f} µm",
+        "calculated_targets": {
+            "min_total_pe_mm": coat_req["min_total_mm"],
+            "min_weld_crown_mm": coat_req["min_weld_crown_mm"],
+            "min_fbe_um": coat_req["min_fbe_um"],
+            "min_adhesive_um": coat_req["min_adhesive_um"],
+        },
         "is_mandatory": True,
     })
     master_list.append({
         "test_key": "coating_holiday_test",
         "category": "Dış Kaplama (3LPE / HDPE)",
-        "test_name": "Elektrik Porozite / Süreksizlik Testi (Holiday Detection 25 kV)",
+        "test_name": f"Elektrik Porozite / Süreksizlik Testi (Holiday Detection {coat_req['required_holiday_kv']:.0f} kV)",
         "standard_frequency": "Her boru (%100 tam yüzey taraması)",
         "standard_frequency_en": "100% of pipe coated surface",
-        "standard_acceptance_criteria": "Test Gerilimi: 25.000 Volt (25 kV); Sıfır Kıvılcım / Hatasız (%100 kusursuz yalıtım)",
-        "clause_ref": "BOTAŞ 5410 R1 Madde 7.4.3 / DIN 30670 / EN 21809-1",
-        "table_ref": "BOTAŞ 5410 R1 Madde 7.4.3",
-        "ndt_method_standard": "Yüksek Gerilimli Holiday Dedektörü (25 kV Yaylı Elektrot)",
-        "ndt_acceptance_level": "25 kV Gerilimde Sıfır Delik / Sıfır Kıvılcım",
-        "calculated_target_str": "25 kV Yüksek Gerilim ile %100 Yüzey Taraması; kıvılcım/gözenek kesinlikle yasaktır",
-        "calculated_targets": {"voltage_kv": 25.0, "defects_allowed": 0},
+        "standard_acceptance_criteria": f"Test Gerilimi: {coat_req['required_holiday_kv']:.1f} kV; Sıfır Kıvılcım / Hatasız (%100 kusursuz yalıtım)",
+        "clause_ref": coat_ref,
+        "table_ref": coat_lbl,
+        "ndt_method_standard": f"Yüksek Gerilimli Holiday Dedektörü ({coat_req['required_holiday_kv']:.1f} kV Yaylı Elektrot)",
+        "ndt_acceptance_level": f"{coat_req['required_holiday_kv']:.1f} kV Gerilimde Sıfır Delik / Sıfır Kıvılcım",
+        "calculated_target_str": f"{coat_req['required_holiday_kv']:.1f} kV Yüksek Gerilim ile %100 Yüzey Taraması; kıvılcım/gözenek yasaktır",
+        "calculated_targets": {"voltage_kv": coat_req["required_holiday_kv"], "defects_allowed": 0},
         "is_mandatory": True,
     })
     master_list.append({
@@ -1636,13 +1656,16 @@ def get_comprehensive_itp_specification(pipe_config: Optional[Dict[str, Any]] = 
         "test_name": "Soyulma Mukavemeti / Yapışma Testi (Peel Adhesion Test)",
         "standard_frequency": "İlk boru ve her PE partisinde / her vardiya (3 adet numune)",
         "standard_frequency_en": "First pipe and each PE batch / shift (3 specimens)",
-        "standard_acceptance_criteria": "(23 ± 2) °C'de ≥ 150 N/cm (veya ≥ 15 N/mm); (50 ± 2) °C'de ≥ 15 N/cm; Test hızı: 10 mm/dakika",
-        "clause_ref": "BOTAŞ 5410 R1 Madde 7.4.4 & Ek D / DIN 30670 / EN 21809-1",
-        "table_ref": "BOTAŞ 5410 R1 Ek D",
+        "standard_acceptance_criteria": (
+            f"(23 ± 2) °C'de ≥ {coat_req['min_peel_23c_n_cm']:.0f} N/cm (veya ≥ {min_peel_n_mm} N/mm); "
+            f"(50 ± 2) °C'de ≥ {coat_req['min_peel_50c_n_cm']:.0f} N/cm; Test hızı: 10 mm/dakika"
+        ),
+        "clause_ref": coat_ref,
+        "table_ref": coat_lbl,
         "ndt_method_standard": "Soyulma Test Cihazı (DIN 30670 / EN ISO 21809-1 Ek D)",
-        "ndt_acceptance_level": "23 °C ≥ 150 N/cm, 50 °C ≥ 15 N/cm",
-        "calculated_target_str": "23 °C'de Min 150 N/cm | 50 °C'de Min 15 N/cm",
-        "calculated_targets": {"min_peel_23c_n_cm": 150.0, "min_peel_50c_n_cm": 15.0},
+        "ndt_acceptance_level": f"23 °C ≥ {coat_req['min_peel_23c_n_cm']:.0f} N/cm, 50 °C ≥ {coat_req['min_peel_50c_n_cm']:.0f} N/cm",
+        "calculated_target_str": f"23 °C'de Min {coat_req['min_peel_23c_n_cm']:.0f} N/cm | 50 °C'de Min {coat_req['min_peel_50c_n_cm']:.0f} N/cm",
+        "calculated_targets": {"min_peel_23c_n_cm": coat_req["min_peel_23c_n_cm"], "min_peel_50c_n_cm": coat_req["min_peel_50c_n_cm"]},
         "is_mandatory": True,
     })
     master_list.append({
@@ -1651,13 +1674,16 @@ def get_comprehensive_itp_specification(pipe_config: Optional[Dict[str, Any]] = 
         "test_name": "Kaplama Darbe Direnci Testi (Impact Resistance Test)",
         "standard_frequency": "Her vardiya ve et kalınlığı değişiminde (20 darbe)",
         "standard_frequency_en": "Each shift and wall thickness change (20 impacts)",
-        "standard_acceptance_criteria": "Darbe Direnci ≥ 5 J/mm (23 ± 2 °C); 2.5 kg ağırlık 1 m'den düşürülecek; darbe sonrası 25 kV holiday testinde delinme/kıvılcım olmayacak",
-        "clause_ref": "BOTAŞ 5410 R1 Madde 7.4.5 / DIN 30670 / EN 21809-1",
-        "table_ref": "BOTAŞ 5410 R1 Madde 7.4.5",
-        "ndt_method_standard": "Düşen Ağırlıklı Darbe Cihazı (25 mm Yarımküre Uç) + 25 kV Holiday",
-        "ndt_acceptance_level": "Darbe Direnci ≥ 5 J/mm, 25 kV Holiday Delinme Yok",
-        "calculated_target_str": "Darbe Direnci ≥ 5.0 J/mm (2.5 kg ağırlık / 1 m düşüş) | 25 kV Holiday Hatasız",
-        "calculated_targets": {"min_impact_j_mm": 5.0},
+        "standard_acceptance_criteria": (
+            f"Darbe Direnci ≥ {coat_req['min_impact_j_per_mm']:.1f} J/mm (23 ± 2 °C); "
+            f"darbe sonrası {coat_req['required_holiday_kv']:.1f} kV holiday testinde delinme/kıvılcım olmayacak"
+        ),
+        "clause_ref": coat_ref,
+        "table_ref": coat_lbl,
+        "ndt_method_standard": f"Düşen Ağırlıklı Darbe Cihazı (25 mm Yarımküre Uç) + {coat_req['required_holiday_kv']:.0f} kV Holiday",
+        "ndt_acceptance_level": f"Darbe Direnci ≥ {coat_req['min_impact_j_per_mm']:.1f} J/mm, Holiday Delinme Yok",
+        "calculated_target_str": f"Darbe Direnci ≥ {coat_req['min_impact_j_per_mm']:.1f} J/mm | {coat_req['required_holiday_kv']:.0f} kV Holiday Hatasız",
+        "calculated_targets": {"min_impact_j_mm": coat_req["min_impact_j_per_mm"]},
         "is_mandatory": True,
     })
     master_list.append({
@@ -1666,13 +1692,13 @@ def get_comprehensive_itp_specification(pipe_config: Optional[Dict[str, Any]] = 
         "test_name": "Delici Uca Batma / Girinti Direnci (Indentation Test)",
         "standard_frequency": "Her PE partisinde (1 / Batch)",
         "standard_frequency_en": "1 per PE batch",
-        "standard_acceptance_criteria": "Batma Derinliği: (23 ± 2) °C'de Azami 0.20 mm; (50 ± 2) °C'de Azami 0.30 mm",
-        "clause_ref": "BOTAŞ 5410 R1 Ek I / DIN 30670 / EN 21809-1",
-        "table_ref": "BOTAŞ 5410 R1 Ek I",
+        "standard_acceptance_criteria": f"Batma Derinliği: (23 ± 2) °C'de Azami {coat_req['max_indent_23c_mm']:.2f} mm; (50 ± 2) °C'de Azami {coat_req['max_indent_50c_mm']:.2f} mm",
+        "clause_ref": coat_ref,
+        "table_ref": coat_lbl,
         "ndt_method_standard": "Penetrasyon / İndentasyon Test Düzeneği (ISO 21809-1 Ek E)",
-        "ndt_acceptance_level": "23 °C ≤ 0.20 mm, 50 °C ≤ 0.30 mm",
-        "calculated_target_str": "Batma Derinliği: 23 °C'de ≤ 0.20 mm | 50 °C'de ≤ 0.30 mm",
-        "calculated_targets": {"max_indentation_23c_mm": 0.20, "max_indentation_50c_mm": 0.30},
+        "ndt_acceptance_level": f"23 °C ≤ {coat_req['max_indent_23c_mm']:.2f} mm, 50 °C ≤ {coat_req['max_indent_50c_mm']:.2f} mm",
+        "calculated_target_str": f"Batma Derinliği: 23 °C'de ≤ {coat_req['max_indent_23c_mm']:.2f} mm | 50 °C'de ≤ {coat_req['max_indent_50c_mm']:.2f} mm",
+        "calculated_targets": {"max_indentation_23c_mm": coat_req["max_indent_23c_mm"], "max_indentation_50c_mm": coat_req["max_indent_50c_mm"]},
         "is_mandatory": True,
     })
     master_list.append({
@@ -1681,13 +1707,13 @@ def get_comprehensive_itp_specification(pipe_config: Optional[Dict[str, Any]] = 
         "test_name": "Katodik Soyulma Testi (Cathodic Disbondment - CD Test)",
         "standard_frequency": "Sipariş başına / her ebatta 1 set",
         "standard_frequency_en": "1 set per order / pipe size",
-        "standard_acceptance_criteria": "20 °C (28 Gün - 1.5 V): Max 7.0 mm soyulma yarıçapı | 65 °C (24 Saat - 3.5 V): Max 7.0 mm soyulma yarıçapı",
-        "clause_ref": "BOTAŞ 5410 R1 Madde 7.4.6 / ISO 21809-1 Ek H",
-        "table_ref": "ISO 21809-1 Ek H",
+        "standard_acceptance_criteria": f"20 °C (28 Gün - 1.5 V): Max {coat_req['max_cd_radius_mm']:.1f} mm soyulma yarıçapı | 65 °C (24 Saat - 3.5 V): Max {coat_req['max_cd_radius_mm']:.1f} mm soyulma yarıçapı",
+        "clause_ref": coat_ref,
+        "table_ref": coat_lbl,
         "ndt_method_standard": "Katodik Koruma Test Hücresi (Potansiyostat / Platin Elektrot)",
-        "ndt_acceptance_level": "CD Yarıçapı ≤ 7.0 mm",
-        "calculated_target_str": "20 °C 28 Gün CD ≤ 7.0 mm | 65 °C 24 Saat CD ≤ 7.0 mm",
-        "calculated_targets": {"max_cd_radius_mm": 7.0},
+        "ndt_acceptance_level": f"CD Yarıçapı ≤ {coat_req['max_cd_radius_mm']:.1f} mm",
+        "calculated_target_str": f"20 °C 28 Gün CD ≤ {coat_req['max_cd_radius_mm']:.1f} mm | 65 °C 24 Saat CD ≤ {coat_req['max_cd_radius_mm']:.1f} mm",
+        "calculated_targets": {"max_cd_radius_mm": coat_req["max_cd_radius_mm"]},
         "is_mandatory": True,
     })
     master_list.append({
@@ -1696,13 +1722,22 @@ def get_comprehensive_itp_specification(pipe_config: Optional[Dict[str, Any]] = 
         "test_name": "Kaplamasız Uç Bölgesi ve Pah Açısı (Cutback Distance & Bevel)",
         "standard_frequency": "Her borunun her iki ucunda (%100)",
         "standard_frequency_en": "100% of pipe ends",
-        "standard_acceptance_criteria": "Cutback mesafesi: 80 - 100 mm; Kaplamasız boyasız bölüm: 45 - 55 mm; PE Pah Açısı: 20° - 30° (veya 30° - 50°); Korozyona karşı geçici şeffaf vernik koruması ve koruyucu uç tapası",
-        "clause_ref": "BOTAŞ 5410 R1 Madde 10 & 5140 R1 / DIN 30670",
-        "table_ref": "BOTAŞ 5410 R1 Madde 10",
+        "standard_acceptance_criteria": (
+            f"Cutback mesafesi: {coat_req['cutback_min_mm']:.0f} - {coat_req['cutback_max_mm']:.0f} mm; "
+            f"Kaplamasız boyasız bölüm: {coat_req['bare_end_min_mm']:.0f} - {coat_req['bare_end_max_mm']:.0f} mm; "
+            f"PE Pah Açısı: {coat_req['pe_bevel_deg_range']}; geçici şeffaf vernik ve koruyucu uç tapası"
+        ),
+        "clause_ref": coat_ref,
+        "table_ref": coat_lbl,
         "ndt_method_standard": "Kumpas / Mastar / Görsel Muayene",
-        "ndt_acceptance_level": "Cutback 80-100 mm, Boyasız 45-55 mm, Açı 20°-30°",
-        "calculated_target_str": "Cutback: 80 - 100 mm | Boyasız Bölüm: 45 - 55 mm | PE Açısı: 20° - 30° | Geçici Vernik & Tapa",
-        "calculated_targets": {"min_cutback_mm": 80, "max_cutback_mm": 100, "min_bare_mm": 45, "max_bare_mm": 55},
+        "ndt_acceptance_level": f"Cutback {coat_req['cutback_min_mm']:.0f}-{coat_req['cutback_max_mm']:.0f} mm, Açı {coat_req['pe_bevel_deg_range']}",
+        "calculated_target_str": f"Cutback: {coat_req['cutback_min_mm']:.0f} - {coat_req['cutback_max_mm']:.0f} mm | Boyasız: {coat_req['bare_end_min_mm']:.0f} - {coat_req['bare_end_max_mm']:.0f} mm | PE Pah: {coat_req['pe_bevel_deg_range']}",
+        "calculated_targets": {
+            "min_cutback_mm": coat_req["cutback_min_mm"],
+            "max_cutback_mm": coat_req["cutback_max_mm"],
+            "min_bare_mm": coat_req["bare_end_min_mm"],
+            "max_bare_mm": coat_req["bare_end_max_mm"],
+        },
         "is_mandatory": True,
     })
     master_list.append({
@@ -1711,13 +1746,22 @@ def get_comprehensive_itp_specification(pipe_config: Optional[Dict[str, Any]] = 
         "test_name": "Kaplama Kusur Tamir Kuralları (Coating Repair Limitations)",
         "standard_frequency": "Uygulanan her kaplama tamirinde istisnasız uygulanır",
         "standard_frequency_en": "Applied to every coating repair",
-        "standard_acceptance_criteria": "Bir boruda azami 3 tamir; Tek tamir alanı max 25 cm²; Toplam tamir alanı max 200 cm²; Astar boyaya inen hasarlarda ısıyla büzüşen yama ile min 50 mm sağlam kaplama üzerine bindirme; Tamir sonrası %100 25 kV holiday kontrolü",
-        "clause_ref": "BOTAŞ 5410 R1 Madde 9 / DIN 30670",
-        "table_ref": "BOTAŞ 5410 R1 Madde 9",
-        "ndt_method_standard": "Onaylı Kaplama Tamir Kiti + 25 kV Holiday Dedektörü",
-        "ndt_acceptance_level": "Max 3 Tamir / Boru, Tek Tamir ≤ 25 cm², Toplam ≤ 200 cm²",
-        "calculated_target_str": "Boru Başına Max 3 Tamir | Tek Tamir ≤ 25 cm² | Toplam ≤ 200 cm² | Yama Bindirme ≥ 50 mm",
-        "calculated_targets": {"max_repairs_per_pipe": 3, "max_single_repair_area_cm2": 25.0, "max_total_repair_area_cm2": 200.0, "min_patch_overlap_mm": 50.0},
+        "standard_acceptance_criteria": (
+            f"Bir boruda azami {coat_req['max_repairs_per_pipe']} tamir; Tek tamir alanı max {coat_req['max_single_repair_cm2']:.0f} cm²; "
+            f"Toplam tamir alanı max {coat_req['max_total_repair_cm2']:.0f} cm²; Yama bindirme min {coat_req['min_patch_overlap_mm']:.0f} mm; "
+            f"Tamir sonrası %100 {coat_req['required_holiday_kv']:.0f} kV holiday kontrolü"
+        ),
+        "clause_ref": coat_ref,
+        "table_ref": coat_lbl,
+        "ndt_method_standard": f"Onaylı Kaplama Tamir Kiti + {coat_req['required_holiday_kv']:.0f} kV Holiday Dedektörü",
+        "ndt_acceptance_level": f"Max {coat_req['max_repairs_per_pipe']} Tamir / Boru, Tek ≤ {coat_req['max_single_repair_cm2']:.0f} cm², Toplam ≤ {coat_req['max_total_repair_cm2']:.0f} cm²",
+        "calculated_target_str": f"Max {coat_req['max_repairs_per_pipe']} Tamir | Tek ≤ {coat_req['max_single_repair_cm2']:.0f} cm² | Toplam ≤ {coat_req['max_total_repair_cm2']:.0f} cm² | Bindirme ≥ {coat_req['min_patch_overlap_mm']:.0f} mm",
+        "calculated_targets": {
+            "max_repairs_per_pipe": coat_req["max_repairs_per_pipe"],
+            "max_single_repair_area_cm2": coat_req["max_single_repair_cm2"],
+            "max_total_repair_area_cm2": coat_req["max_total_repair_cm2"],
+            "min_patch_overlap_mm": coat_req["min_patch_overlap_mm"],
+        },
         "is_mandatory": True,
     })
     master_list.append({
