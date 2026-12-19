@@ -44,7 +44,35 @@ const I18N_DICTIONARY = {
         material_grade: "Malzeme Kalitesi",
         design_factor: "Tasarım Faktörü",
         standard: "Şartname / Standart",
-        design_pressure: "Tasarım Basıncı (Bar)"
+        design_pressure: "Tasarım Basıncı (Bar)",
+        ocr_settings_btn: "OCR / LLM",
+        itp_header_title: "ITP Akıllı Denetim & Standart Sapma Karşılaştırma Modülü",
+        itp_header_desc: "İmalatçı veya taşeron ITP (PDF, Excel .xlsx/.xls veya taranmış görsel) dokümanlarını yerel OCR ve isteğe bağlı Hibrit LLM ile okuyun; test frekansları ve kabul kriterlerini API 5L 47. Baskı ve BOTAŞ master kütüphanesiyle kıyaslayıp sapmaları tespit edin.",
+        itp_btn_demo: "Örnek ITP Dokümanı Yükle",
+        itp_btn_export_excel: "Excel Raporu",
+        itp_btn_export_pdf: "PDF Denetim Raporu İndir",
+        itp_upload_title: "1. ITP Dokümanı Yükleme",
+        itp_target_pipe_label: "Denetim Yapılacak Boru Kalemi:",
+        itp_dropzone_prompt: "ITP Dokümanını Sürükleyin veya Seçin",
+        itp_dropzone_hint: "Dijital/taranmış PDF, Excel (.xlsx/.xls) ve görsel dosyalar desteklenir",
+        itp_btn_start: "Oku & Denetle",
+        itp_btn_cancel: "İptal",
+        itp_filter_all: "Tümü",
+        itp_filter_fail: "Sadece Hatalar (🔴)",
+        itp_filter_more: "Daha Sıkı (🟡)",
+        itp_filter_pass: "Uyumlu (🟢)",
+        itp_filter_review: "İnceleme Gerekli (⚠)",
+        ocr_modal_title: "OCR & Hibrit LLM Okuma Ayarları",
+        ocr_modal_backend_label: "Yerel OCR Motoru",
+        ocr_modal_llm_toggle: "Hibrit LLM Desteğini Etkinleştir (Yalnızca düşük OCR güveninde)",
+        ocr_modal_provider_label: "LLM Sağlayıcı",
+        ocr_modal_ollama_model_label: "Yerel Ollama Modeli",
+        ocr_modal_gemini_model_label: "Google Gemini Modeli",
+        ocr_modal_gemini_key_label: "Gemini API Anahtarı",
+        ocr_modal_clear_key: "Anahtarı Temizle",
+        ocr_modal_kvkk_warning: "KVKK / Veri Gizliliği Uyarısı: Google Gemini bulut sağlayıcısı aktifken yerel OCR güveni düşük olan taranmış ITP sayfalarının görüntü ve metinleri Google sunucularına gönderilir. Kapalı ağ veya gizli dokümanlar için Yerel Ollama veya Salt Çevrimdışı OCR kullanın.",
+        ocr_modal_save: "Ayarları Kaydet",
+        ocr_modal_cancel: "Kapat"
     },
     en: {
         app_title: "API 5L PSL2 & BOTAŞ Pipe QA/QC & Inspection Suite",
@@ -88,7 +116,35 @@ const I18N_DICTIONARY = {
         material_grade: "Material Grade",
         design_factor: "Design Factor",
         standard: "Specification / Standard",
-        design_pressure: "Design Pressure (Bar)"
+        design_pressure: "Design Pressure (Bar)",
+        ocr_settings_btn: "OCR / LLM",
+        itp_header_title: "ITP Smart Audit & Standard Deviation Comparison Module",
+        itp_header_desc: "Read manufacturer or subcontractor ITP documents (PDF, Excel .xlsx/.xls or scanned image) with local OCR and optional Hybrid LLM; compare frequencies and criteria against the API 5L 47th Ed. and BOTAŞ master library.",
+        itp_btn_demo: "Load Sample ITP Document",
+        itp_btn_export_excel: "Excel Report",
+        itp_btn_export_pdf: "Download PDF Audit Report",
+        itp_upload_title: "1. Upload ITP Document",
+        itp_target_pipe_label: "Target Pipe Item to Audit:",
+        itp_dropzone_prompt: "Drag & Drop or Select ITP Document",
+        itp_dropzone_hint: "Digital/scanned PDF, Excel (.xlsx/.xls) and image files supported",
+        itp_btn_start: "Scan & Audit",
+        itp_btn_cancel: "Cancel",
+        itp_filter_all: "All",
+        itp_filter_fail: "Non-Compliant (🔴)",
+        itp_filter_more: "More Stringent (🟡)",
+        itp_filter_pass: "Compliant (🟢)",
+        itp_filter_review: "Review Needed (⚠)",
+        ocr_modal_title: "OCR & Hybrid LLM Extraction Settings",
+        ocr_modal_backend_label: "Local OCR Engine",
+        ocr_modal_llm_toggle: "Enable Hybrid LLM Fallback (Only on low OCR confidence)",
+        ocr_modal_provider_label: "LLM Provider",
+        ocr_modal_ollama_model_label: "Local Ollama Model",
+        ocr_modal_gemini_model_label: "Google Gemini Model",
+        ocr_modal_gemini_key_label: "Gemini API Key",
+        ocr_modal_clear_key: "Clear Key",
+        ocr_modal_kvkk_warning: "Privacy Notice: When cloud Google Gemini is active, scanned ITP page images/text with low local OCR confidence are sent to Google cloud servers. Use Local Ollama or offline OCR for confidential documents.",
+        ocr_modal_save: "Save Settings",
+        ocr_modal_cancel: "Close"
     }
 };
 
@@ -110,6 +166,9 @@ function setLanguage(lang) {
             }
         });
         localStorage.setItem("api5l_lang", lang);
+        if (typeof window.onLanguageChanged === "function") {
+            window.onLanguageChanged(lang);
+        }
     }
 }
 

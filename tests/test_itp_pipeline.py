@@ -623,6 +623,367 @@ class TestITPPipelineStep1A(unittest.TestCase):
         self.assertIn("15 N/mm", spec["coating_peel_adhesion"]["standard_acceptance_criteria"])
         self.assertNotIn("18 N/mm", spec["coating_peel_adhesion"]["standard_acceptance_criteria"])
 
+    def test_phase1_fail_closed_security_and_hybrid_pdf(self):
+        # 1. file is None without use_demo=True -> 400 empty_file
+        r_missing = self.client.post("/api/itp/upload-and-audit", data={"pipe_config_json": "{}"})
+        self.assertEqual(r_missing.status_code, 400)
+        self.assertEqual(r_missing.json()["error_code"], "empty_file")
+
+        # 2. Corrupt image with valid PNG magic bytes -> corrupt_image fail-closed
+        fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        r_corrupt_img = self.client.post(
+            "/api/itp/upload-and-audit",
+            files={"file": ("corrupt.png", fake_png, "image/png")},
+            data={"pipe_config_json": "{}"},
+        )
+        self.assertEqual(r_corrupt_img.status_code, 200)
+        body_img = r_corrupt_img.json()
+        self.assertEqual(body_img["status"], "error")
+        self.assertEqual(body_img["error_code"], "corrupt_image")
+        self.assertFalse(body_img["is_fallback"])
+        self.assertEqual(body_img["extracted_items"], [])
+        self.assertIsNone(body_img["audit_result"])
+
+        # 3. Encrypted PDF -> encrypted_pdf fail-closed
+        with fitz.open() as d_plain:
+            p = d_plain.new_page()
+            p.insert_text((72, 72), "Secret BOTAŞ ITP")
+            enc_bytes = d_plain.tobytes(
+                encryption=fitz.PDF_ENCRYPT_AES_256,
+                user_pw="secret123",
+                owner_pw="owner123",
+            )
+        r_enc = self.client.post(
+            "/api/itp/upload-and-audit",
+            files={"file": ("locked.pdf", enc_bytes, "application/pdf")},
+            data={"pipe_config_json": "{}"},
+        )
+        self.assertEqual(r_enc.status_code, 200)
+        body_enc = r_enc.json()
+        self.assertEqual(body_enc["status"], "error")
+        self.assertEqual(body_enc["error_code"], "encrypted_pdf")
+        self.assertIsNone(body_enc["audit_result"])
+
+        # 4. Empty metadata gets 0 confidence (not synthetic 80)
+        empty_meta = UnlimitedOCREngine.detect_itp_metadata("", [], "blank.pdf")
+        self.assertEqual(empty_meta["confidence_score"], 0)
+
+        # 5. SSRF protection in _call_unlimited_ocr_api (including IPv6-mapped IPv4 metadata)
+        with self.assertRaises(ValueError):
+            UnlimitedOCREngine._call_unlimited_ocr_api(b"%PDF-1.4", "test.pdf", "file:///etc/passwd")
+        with self.assertRaises(ValueError):
+            UnlimitedOCREngine._call_unlimited_ocr_api(b"%PDF-1.4", "test.pdf", "http://169.254.169.254/latest/meta-data/")
+        with self.assertRaises(ValueError):
+            UnlimitedOCREngine._call_unlimited_ocr_api(b"%PDF-1.4", "test.pdf", "http://[::ffff:169.254.169.254]/latest/")
+
+        # 6. Hybrid PDF (page 1 digital cover >= 40 chars, page 2 scanned image with < 40 chars text layer)
+        from PIL import Image, ImageDraw
+        img = Image.new("RGB", (600, 180), "white")
+        draw = ImageDraw.Draw(img)
+        draw.text((20, 40), "Hydrostatic Test 100% each pipe", fill="black")
+        img_buf = io.BytesIO()
+        img.save(img_buf, format="PNG")
+        with fitz.open() as d_hyb:
+            p1 = d_hyb.new_page()
+            p1.insert_text((72, 72), "BOTAŞ MUAYENE VE TEST PLANI (ITP) KAPAK SAYFASI VE GENEL KAPSAM METNİ")
+            p2 = d_hyb.new_page()
+            p2.insert_image(fitz.Rect(20, 20, 580, 160), stream=img_buf.getvalue())
+            hyb_bytes = d_hyb.tobytes()
+
+        with (
+            patch("core.ocr_backends.is_tesseract_available", return_value=True),
+            patch("core.ocr_backends._probe_tesseract", return_value=(True, ("tur", "eng"))),
+            patch(
+                "pytesseract.image_to_data",
+                return_value={
+                    "text": ["Fabrika", "Hidrostatik", "Basınç", "Testi", "Her", "boruda", "(%100)", "Min", "168", "bar"],
+                    "conf": ["90", "88", "87", "92", "85", "86", "91", "89", "90", "88"],
+                    "left": [20, 90, 180, 250, 20, 60, 120, 20, 60, 100],
+                    "top": [20, 20, 20, 20, 50, 50, 50, 80, 80, 80],
+                    "width": [60, 80, 60, 50, 30, 50, 60, 30, 30, 30],
+                    "height": [15, 15, 15, 15, 15, 15, 15, 15, 15, 15],
+                    "block_num": [1] * 10,
+                    "par_num": [1] * 10,
+                    "line_num": [1, 1, 1, 1, 2, 2, 2, 3, 3, 3],
+                },
+            ) as mock_tess,
+        ):
+            res_hyb = UnlimitedOCREngine.parse_pdf_or_image(hyb_bytes, "hybrid.pdf", ocr_backend="tesseract")
+            mock_tess.assert_called_once()
+            self.assertEqual(res_hyb["ocr_diagnostics"]["pages_digital"], 1)
+            self.assertEqual(res_hyb["ocr_diagnostics"]["pages_ocred"], 1)
+            self.assertTrue(res_hyb["needs_human_review"])
+
+    def test_phase2_excel_upload_preprocessing_bbox_and_ocr_status(self):
+        import zipfile
+        from PIL import Image, ImageDraw
+        from core.ocr_backends import (
+            OCRToken,
+            _suppress_colored_stamps,
+            is_ocria_available,
+            reconstruct_tables_from_tokens,
+        )
+
+        # 1. GET /api/ocr/status
+        r_status = self.client.get("/api/ocr/status")
+        self.assertEqual(r_status.status_code, 200)
+        ocr_info = r_status.json()["ocr"]
+        self.assertIn("active_backend", ocr_info)
+        self.assertTrue(ocr_info["xlsx_supported"])
+
+        # 2. Direct .xlsx multi-sheet ITP upload
+        wb = openpyxl.Workbook()
+        ws_scope = wb.active
+        ws_scope.title = "Kapsam"
+        ws_scope.append(["Sıra", "Çap", "Kalınlık", "Çelik Kalitesi"])
+        ws_scope.append(["1", "1219.0", "14.3", "X65"])
+        ws_itp = wb.create_sheet("ITP")
+        ws_itp.append(["No", "Proses / Faaliyet", "Test Adı", "Numune Sıklığı", "Kabul Kriteri", "İmalatçı", "TPI", "BOTAŞ"])
+        ws_itp.append(["1", "Fabrika", "Fabrika Hidrostatik Basınç Testi", "Her boruda (%100)", "Min 168.0 bar, 20 s", "C", "W", "H"])
+        ws_itp.append(["2", "NDT", "Kaynak Dikişi %100 NDT (UT)", "Her boru (%100)", "ISO 10893-11 U2", "C", "W", "H"])
+        xls_buf = io.BytesIO()
+        wb.save(xls_buf)
+
+        r_xlsx = self.client.post(
+            "/api/itp/upload-and-audit",
+            files={
+                "file": (
+                    "BOTAS_48in_X65_SAWH_ITP.xlsx",
+                    xls_buf.getvalue(),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+            data={"pipe_config_json": "{}"},
+        )
+        self.assertEqual(r_xlsx.status_code, 200)
+        body_xlsx = r_xlsx.json()
+        self.assertEqual(body_xlsx["status"], "success")
+        self.assertEqual(body_xlsx["ocr_diagnostics"]["backend"], "spreadsheet")
+        self.assertEqual(len(body_xlsx["extracted_items"]), 2)
+        self.assertEqual(body_xlsx["extracted_items"][0]["reading_confidence"], "HIGH")
+        self.assertIsNotNone(body_xlsx["audit_result"])
+
+        # 3. Reject unsafe .xlsx containing vbaProject.bin
+        bad_zip_buf = io.BytesIO()
+        with zipfile.ZipFile(bad_zip_buf, "w") as zf:
+            zf.writestr("xl/vbaProject.bin", b"macro-payload")
+        r_bad_xlsx = self.client.post(
+            "/api/itp/upload-and-audit",
+            files={"file": ("macro.xlsx", bad_zip_buf.getvalue(), "application/zip")},
+            data={"pipe_config_json": "{}"},
+        )
+        self.assertEqual(r_bad_xlsx.status_code, 200)
+        self.assertEqual(r_bad_xlsx.json()["error_code"], "corrupt_spreadsheet")
+
+        # 4. Stamp suppression removes red ink while keeping dark text
+        img = Image.new("RGB", (200, 100), (255, 255, 255))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([10, 10, 50, 50], fill=(220, 20, 20))  # red stamp
+        draw.rectangle([100, 10, 140, 50], fill=(10, 10, 10))  # black ink
+        suppressed = _suppress_colored_stamps(img)
+        self.assertGreater(suppressed.getpixel((30, 30)), 220)
+        self.assertLess(suppressed.getpixel((120, 30)), 40)
+
+        # 5. Spatial bbox table reconstruction
+        tokens = [
+            OCRToken("NO", 10, 10, 30, 25, 95),
+            OCRToken("TEST ADI", 80, 10, 160, 25, 95),
+            OCRToken("SIKLIK", 240, 10, 310, 25, 95),
+            OCRToken("KRİTER", 380, 10, 450, 25, 95),
+            OCRToken("1", 10, 45, 22, 60, 92),
+            OCRToken("Hidrostatik Test", 80, 45, 190, 60, 92),
+            OCRToken("%100", 240, 45, 285, 60, 92),
+            OCRToken("168 bar", 380, 45, 440, 60, 92),
+        ]
+        matrices = reconstruct_tables_from_tokens(tokens)
+        self.assertEqual(len(matrices), 1)
+        self.assertEqual(len(matrices[0]), 2)
+        self.assertEqual(len(matrices[0][0]), 4)
+
+        # 6. Live OCRia-nano end-to-end test on rasterized (zero text layer) Turkish ITP PDF
+        if is_ocria_available():
+            PDFExporter._init_fonts()
+            dig_pdf = _build_pdf_with_table(
+                ["BOTAŞ 48\" X65 SAWH MUAYENE VE TEST PLANI (ITP)"],
+                [
+                    ["NO", "PROSES", "TEST ADI", "SIKLIK", "KABUL KRİTERİ"],
+                    ["1", "Fabrika", "Hidrostatik Basınç Testi", "Her boruda (%100)", "Min 168.0 bar, 20 s"],
+                    ["2", "NDT", "Kaynak Dikişi UT", "Her boru (%100)", "ISO 10893-11 Seviye U2"],
+                ],
+            )
+            with fitz.open(stream=dig_pdf, filetype="pdf") as d_src, fitz.open() as d_img:
+                pix = d_src[0].get_pixmap(dpi=200)
+                pg = d_img.new_page(width=d_src[0].rect.width, height=d_src[0].rect.height)
+                pg.insert_image(pg.rect, stream=pix.tobytes("png"))
+                scanned_pdf = d_img.tobytes()
+
+            res_ocria = UnlimitedOCREngine.parse_pdf_or_image(scanned_pdf, "scanned_ocria_itp.pdf", ocr_backend="ocria-nano")
+            self.assertEqual(res_ocria["status"], "success")
+            self.assertEqual(res_ocria["ocr_diagnostics"]["backend"], "ocria-nano")
+            self.assertGreaterEqual(len(res_ocria["items"]), 2)
+            self.assertTrue(res_ocria["needs_human_review"])
+
+    def test_phase3_llm_fallback_secret_isolation_and_csrf(self):
+        import json
+        import os
+        import stat
+        import tempfile
+        from core.ocr_llm_fallback import extract_itp_with_llm
+
+        class _FakeResp:
+            def __init__(self, body):
+                self._body = body
+                self.status_code = 200
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self._body
+
+        with tempfile.TemporaryDirectory() as tmp_dir, patch.dict(
+            os.environ, {"API5L_CONFIG_DIR": tmp_dir, "GEMINI_API_KEY": ""}, clear=False
+        ):
+            # 1. CSRF guard checks
+            r_no_tok = self.client.patch("/api/ocr/settings", json={"llm_enabled": True})
+            self.assertEqual(r_no_tok.status_code, 403)
+
+            r_bad_tok = self.client.patch(
+                "/api/ocr/settings",
+                json={"llm_enabled": True},
+                headers={"X-CSRF-Token": "wrong-token"},
+            )
+            self.assertEqual(r_bad_tok.status_code, 403)
+
+            r_bad_origin = self.client.patch(
+                "/api/ocr/settings",
+                json={"llm_enabled": True},
+                headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN, "Origin": "https://evil.example"},
+            )
+            self.assertEqual(r_bad_origin.status_code, 403)
+
+            # 2. Save Gemini key and verify 0o600 secret isolation
+            secret_key = "AIzaSyTESTSECRET9999"
+            r_save = self.client.patch(
+                "/api/ocr/settings",
+                json={
+                    "llm_enabled": True,
+                    "llm_provider": "gemini",
+                    "gemini_api_key": secret_key,
+                },
+                headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN},
+            )
+            self.assertEqual(r_save.status_code, 200)
+
+            r_status = self.client.get("/api/ocr/status")
+            self.assertEqual(r_status.status_code, 200)
+            status_json = r_status.json()
+            self.assertNotIn(secret_key, json.dumps(status_json))
+            self.assertTrue(status_json["llm"]["gemini_api_key_configured"])
+            self.assertEqual(status_json["llm"]["gemini_api_key_hint"], "...9999")
+            self.assertTrue(status_json["llm"]["cloud_privacy_warning"])
+
+            cfg_file = Path(tmp_dir) / "ocr_settings.json"
+            sec_file = Path(tmp_dir) / "ocr_secrets.json"
+            self.assertTrue(cfg_file.is_file())
+            self.assertNotIn(secret_key, cfg_file.read_text(encoding="utf-8"))
+            self.assertTrue(sec_file.is_file())
+            self.assertIn(secret_key, sec_file.read_text(encoding="utf-8"))
+            if os.name == "posix":
+                self.assertEqual(stat.S_IMODE(sec_file.stat().st_mode), 0o600)
+
+            # 3. Mocked Gemini & Ollama extraction + anti-hallucination verification (including skipping 1 malformed row)
+            llm_reply = json.dumps({
+                "items": [
+                    {
+                        "test_name": "",
+                        "test_frequency": "Should be skipped",
+                    },
+                    {
+                        "test_name": "Hidrostatik Basınç Testi",
+                        "test_frequency": "Her boru (%100)",
+                        "acceptance_criteria": "",
+                        "reading_confidence": "HIGH",
+                    },
+                    {
+                        "test_name": "CVN Darbe Testi",
+                        "test_frequency": "Lot başına 1 set",
+                        "acceptance_criteria": "Min 60 J @ -20 C",
+                        "reading_confidence": "HIGH",
+                    },
+                ]
+            })
+
+            gemini_body = {"candidates": [{"content": {"parts": [{"text": llm_reply}]}}]}
+            with patch("core.ocr_llm_fallback.httpx.Client.post", return_value=_FakeResp(gemini_body)):
+                g_items, g_prov = extract_itp_with_llm(
+                    b"not-an-image",
+                    "scan.png",
+                    system_prompt="Extract ITP rows.",
+                    ocr_text="Hidrostatik Test 100%",
+                )
+            self.assertEqual(g_prov, "gemini")
+            self.assertEqual(len(g_items), 2)
+            self.assertTrue(all(it["reading_confidence"] == "MEDIUM" for it in g_items))
+            self.assertEqual(g_items[0]["acceptance_criteria"], "— (Tablodan Okunamadı)")
+
+            # Switch to Ollama
+            self.client.patch(
+                "/api/ocr/settings",
+                json={"llm_enabled": True, "llm_provider": "ollama"},
+                headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN},
+            )
+            ollama_body = {"message": {"content": llm_reply}}
+            with (
+                patch("core.ocr_llm_fallback._probe_ollama", return_value=True),
+                patch("core.ocr_llm_fallback.httpx.Client.post", return_value=_FakeResp(ollama_body)),
+            ):
+                o_items, o_prov = extract_itp_with_llm(
+                    b"not-an-image",
+                    "scan.png",
+                    system_prompt="Extract ITP rows.",
+                    ocr_text="Hidrostatik Test 100%",
+                )
+            self.assertEqual(o_prov, "ollama")
+            self.assertEqual(len(o_items), 2)
+            self.assertTrue(all(it["reading_confidence"] == "MEDIUM" for it in o_items))
+
+            # 4. Clear Gemini key removes secrets file
+            r_clr = self.client.patch(
+                "/api/ocr/settings",
+                json={"clear_gemini_api_key": True},
+                headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN},
+            )
+            self.assertEqual(r_clr.status_code, 200)
+            self.assertFalse(sec_file.exists())
+            self.assertFalse(r_clr.json()["llm"]["gemini_api_key_configured"])
+
+    def test_phase4_frontend_markup_and_i18n_parity(self):
+        from core.i18n import TRANSLATIONS
+
+        resp = self.client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.text
+        self.assertIn('<meta name="csrf-token"', html)
+        self.assertIn('id="ocr-settings-modal"', html)
+        self.assertIn('id="itp-ocr-status-pill"', html)
+        self.assertIn('id="filter-btn-review"', html)
+        self.assertIn('id="itp-extraction-banner"', html)
+        self.assertIn('id="itp-ocr-progress"', html)
+        self.assertIn('accept=".pdf,.xlsx,.xls,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp"', html)
+        self.assertEqual(html.count('tabId === "itp-audit-tab"'), 1)
+
+        r_ocr = self.client.get("/api/ocr/status")
+        self.assertEqual(r_ocr.status_code, 200)
+        backends = r_ocr.json()["ocr"]["backends"]
+        for expected_key in ("ocria_nano", "vision", "windows_ocr", "tesseract"):
+            self.assertIn(expected_key, backends)
+
+        tr_keys = {k for k in TRANSLATIONS["tr"] if k.startswith(("itp_", "ocr_"))}
+        en_keys = {k for k in TRANSLATIONS["en"] if k.startswith(("itp_", "ocr_"))}
+        self.assertTrue(len(tr_keys) >= 20)
+        self.assertEqual(tr_keys, en_keys)
+
 
 if __name__ == "__main__":
     unittest.main()

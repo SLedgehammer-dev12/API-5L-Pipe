@@ -37,11 +37,15 @@ jobs:
 
       - name: Lint (Ruff)
         run: |
-          ruff check --select E4,E7,E9,F core app.py tests
+          ruff check --select E4,E7,E9,F core app.py tests tools/bundle_ocria_model.py
+
+      - name: Stage Offline OCRia-nano Model
+        run: |
+          python tools/bundle_ocria_model.py
 
       - name: Run Unit Tests
         run: |
-          python -m pytest tests/test_pipe_suite.py -v
+          python -m pytest -q
 
       - name: Build Windows Executable (.exe)
         run: |
@@ -54,6 +58,8 @@ jobs:
             --add-data "static;static" `
             --add-data "templates;templates" `
             --add-data "core;core" `
+            --add-data "models\ocria-nano;models\ocria-nano" `
+            --collect-submodules "core" `
             --hidden-import "app" `
             --hidden-import "core" `
             --hidden-import "core.database" `
@@ -93,6 +99,20 @@ jobs:
             --hidden-import "openpyxl" `
             --hidden-import "jinja2" `
             --hidden-import "pydantic" `
+            --hidden-import "PIL" `
+            --hidden-import "defusedxml" `
+            --hidden-import "xlrd" `
+            --hidden-import "pypdf" `
+            --hidden-import "pytesseract" `
+            --collect-all liteparse `
+            --collect-submodules winrt `
+            --copy-metadata "winrt-runtime" `
+            --copy-metadata "winrt-Windows.Foundation" `
+            --copy-metadata "winrt-Windows.Foundation.Collections" `
+            --copy-metadata "winrt-Windows.Globalization" `
+            --copy-metadata "winrt-Windows.Graphics.Imaging" `
+            --copy-metadata "winrt-Windows.Media.Ocr" `
+            --copy-metadata "winrt-Windows.Storage.Streams" `
             --collect-all reportlab `
             --collect-all httpx `
             --collect-all anyio `
@@ -136,11 +156,15 @@ jobs:
 
       - name: Lint (Ruff)
         run: |
-          ruff check --select E4,E7,E9,F core app.py tests
+          ruff check --select E4,E7,E9,F core app.py tests tools/bundle_ocria_model.py
+
+      - name: Stage Offline OCRia-nano Model
+        run: |
+          python3 tools/bundle_ocria_model.py
 
       - name: Run Unit Tests
         run: |
-          python3 -m pytest tests/test_pipe_suite.py -v
+          python3 -m pytest -q
 
       - name: Build macOS App Bundle (.app)
         run: |
@@ -156,6 +180,8 @@ jobs:
             --add-data "static:static" \
             --add-data "templates:templates" \
             --add-data "core:core" \
+            --add-data "models/ocria-nano:models/ocria-nano" \
+            --collect-submodules "core" \
             --hidden-import "app" \
             --hidden-import "core" \
             --hidden-import "core.database" \
@@ -195,6 +221,13 @@ jobs:
             --hidden-import "openpyxl" \
             --hidden-import "jinja2" \
             --hidden-import "pydantic" \
+            --hidden-import "PIL" \
+            --hidden-import "defusedxml" \
+            --hidden-import "xlrd" \
+            --hidden-import "pypdf" \
+            --hidden-import "pytesseract" \
+            --collect-all liteparse \
+            --collect-all ocrmac \
             --collect-all reportlab \
             --collect-all httpx \
             --collect-all anyio \

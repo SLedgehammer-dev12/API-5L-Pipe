@@ -3920,13 +3920,27 @@ function renderVerificationResult(data) {
     resDiv.innerHTML = html;
 }
 
+let _toastHideTimer = null;
+
 function showToast(msg, type = "info") {
     const toast = document.getElementById("app-toast");
     if (!toast) return;
     toast.innerText = msg;
-    toast.className = `fixed bottom-5 right-5 px-4 py-2.5 rounded-lg shadow-lg text-white font-medium text-sm transition-all duration-300 z-50 ${type === 'success' ? 'bg-emerald-600' : (type === 'error' ? 'bg-red-600' : 'bg-blue-600')}`;
+    let colorCls = "bg-blue-600";
+    let durationMs = 3000;
+    if (type === "success") {
+        colorCls = "bg-emerald-600";
+    } else if (type === "error") {
+        colorCls = "bg-red-600";
+        durationMs = 4500;
+    } else if (type === "warning") {
+        colorCls = "bg-amber-600";
+        durationMs = 5500;
+    }
+    toast.className = `fixed bottom-5 right-5 px-4 py-2.5 rounded-lg shadow-lg text-white font-medium text-sm transition-all duration-300 z-50 ${colorCls}`;
     toast.classList.remove("hidden");
-    setTimeout(() => toast.classList.add("hidden"), 3000);
+    if (_toastHideTimer) clearTimeout(_toastHideTimer);
+    _toastHideTimer = setTimeout(() => toast.classList.add("hidden"), durationMs);
 }
 
 async function generateOfficialReport() {
@@ -4410,6 +4424,204 @@ let currentITPEffectiveConfig = null;
 let currentITPVariantAudits = [];
 let currentITPScopeVariants = [];
 let currentITPSourceFilename = "";
+let currentOCRStatus = null;
+let currentITPAbortController = null;
+let currentITPElapsedTimer = null;
+let currentITPOCRDiagnostics = null;
+let editingITPUploadedIdx = null;
+
+function getCsrfToken() {
+    return document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+}
+
+function renderOCRStatusPill(statusData) {
+    const pill = document.getElementById("itp-ocr-status-pill");
+    if (!pill || !statusData) return;
+    const ocr = statusData.ocr || {};
+    const llm = statusData.llm || {};
+    const backend = ocr.active_backend || "none";
+    const isEn = typeof currentLang !== "undefined" && currentLang === "en";
+
+    const backendLabels = {
+        "ocria-nano": "OCRia-nano (AI)",
+        "vision": "macOS Vision",
+        "windows_ocr": "Windows OCR",
+        "tesseract": "Tesseract OCR",
+        "none": isEn ? "Digital PDF & Excel Only" : "Yalnız Dijital PDF & Excel"
+    };
+    const label = backendLabels[backend] || backend;
+    let suffix = "";
+    if (llm.enabled && llm.active_provider === "ollama") suffix = " + Ollama";
+    else if (llm.enabled && llm.active_provider === "gemini") suffix = " + Gemini";
+
+    if (backend && backend !== "none") {
+        pill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1.5";
+        pill.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span><span>${esc(label + suffix)}</span>`;
+    } else {
+        pill.className = "px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-500/20 text-amber-200 border border-amber-400/40 flex items-center gap-1.5";
+        pill.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span><span>${esc(label + suffix)}</span>`;
+    }
+}
+
+async function fetchOCRStatus(refresh = false) {
+    try {
+        const resp = await fetch(`/api/ocr/status${refresh ? "?refresh=true" : ""}`);
+        if (!resp.ok) return null;
+        const data = await resp.json();
+        currentOCRStatus = data;
+        renderOCRStatusPill(data);
+        return data;
+    } catch (e) {
+        console.warn("Could not fetch OCR status:", e);
+        return null;
+    }
+}
+
+function updateOCRModalKvkkWarning() {
+    const chk = document.getElementById("ocr-setting-llm-enabled");
+    const prov = document.getElementById("ocr-setting-llm-provider");
+    const keyInput = document.getElementById("ocr-setting-gemini-key");
+    const box = document.getElementById("ocr-kvkk-warning");
+    if (!box) return;
+    const llmOn = Boolean(chk?.checked);
+    const provVal = prov?.value || "auto";
+    const hasExistingKey = Boolean(currentOCRStatus?.llm?.gemini_api_key_configured);
+    const hasTypedKey = Boolean((keyInput?.value || "").trim());
+    const ollamaUp = Boolean(currentOCRStatus?.llm?.ollama_available);
+    const show = llmOn && (provVal === "gemini" || (provVal === "auto" && (hasExistingKey || hasTypedKey) && !ollamaUp));
+    box.classList.toggle("hidden", !show);
+}
+
+async function openOCRSettingsModal() {
+    const modal = document.getElementById("ocr-settings-modal");
+    if (!modal) return;
+    modal.classList.remove("hidden");
+    const statusData = await fetchOCRStatus(true) || currentOCRStatus;
+    if (!statusData) return;
+
+    const ocr = statusData.ocr || {};
+    const llm = statusData.llm || {};
+    const settings = statusData.settings || {};
+
+    const readiness = document.getElementById("ocr-modal-readiness");
+    if (readiness) {
+        const b = ocr.backends || {};
+        const avail = Object.entries(b).filter(([, ok]) => ok).map(([k]) => k).join(", ") || "—";
+        const badges = [
+            `OCRia-nano: <strong>${b.ocria_nano ? "✓ Hazır" : "✗ Yok"}</strong>`,
+            `OS OCR: <strong>${(b.vision || b.windows_ocr) ? "✓ Hazır" : "—"}</strong>`,
+            `Tesseract: <strong>${b.tesseract ? "✓ Hazır" : "✗ Yok"}</strong>`,
+            `Excel (.xlsx/.xls): <strong>${ocr.xlsx_supported !== false ? "✓ Hazır" : "✗ Yok"}</strong>`
+        ].join(" &nbsp;|&nbsp; ");
+        readiness.innerHTML = `<div><strong>Aktif Motor:</strong> ${esc(ocr.active_backend || "none")} &nbsp;•&nbsp; <strong>Mevcut:</strong> ${esc(avail)}</div><div>${badges}</div>`;
+    }
+
+    const selBackend = document.getElementById("ocr-setting-backend");
+    const chkLlm = document.getElementById("ocr-setting-llm-enabled");
+    const selProv = document.getElementById("ocr-setting-llm-provider");
+    const inpOllama = document.getElementById("ocr-setting-ollama-model");
+    const inpGemini = document.getElementById("ocr-setting-gemini-model");
+    const inpKey = document.getElementById("ocr-setting-gemini-key");
+    const badgeOllama = document.getElementById("ocr-modal-ollama-badge");
+    const hintGemini = document.getElementById("ocr-modal-gemini-hint");
+
+    if (selBackend) selBackend.value = settings.ocr_backend || "auto";
+    if (chkLlm) chkLlm.checked = Boolean(settings.llm_enabled);
+    if (selProv) selProv.value = settings.llm_provider || "auto";
+    if (inpOllama) inpOllama.value = settings.ollama_model || "qwen2.5vl:7b";
+    if (inpGemini) inpGemini.value = settings.gemini_model || "gemini-2.5-flash";
+    if (inpKey) inpKey.value = "";
+    if (badgeOllama) {
+        badgeOllama.innerText = llm.ollama_available ? "✓ Çevrimiçi" : "Çevrimdışı";
+        badgeOllama.className = llm.ollama_available
+            ? "text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 font-semibold"
+            : "text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold";
+    }
+    if (hintGemini) {
+        hintGemini.innerText = llm.gemini_api_key_configured
+            ? `Kayıtlı (${llm.gemini_api_key_hint || "***"})`
+            : "Kayıtlı anahtar yok";
+        hintGemini.className = llm.gemini_api_key_configured
+            ? "text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 font-semibold"
+            : "text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold";
+    }
+    updateOCRModalKvkkWarning();
+}
+
+function closeOCRSettingsModal() {
+    document.getElementById("ocr-settings-modal")?.classList.add("hidden");
+}
+
+async function saveOCRSettings() {
+    const btnSave = document.getElementById("btn-save-ocr-settings");
+    const payload = {
+        ocr_backend: document.getElementById("ocr-setting-backend")?.value || "auto",
+        llm_enabled: Boolean(document.getElementById("ocr-setting-llm-enabled")?.checked),
+        llm_provider: document.getElementById("ocr-setting-llm-provider")?.value || "auto",
+        ollama_model: (document.getElementById("ocr-setting-ollama-model")?.value || "").trim() || "qwen2.5vl:7b",
+        gemini_model: (document.getElementById("ocr-setting-gemini-model")?.value || "").trim() || "gemini-2.5-flash"
+    };
+    const keyVal = (document.getElementById("ocr-setting-gemini-key")?.value || "").trim();
+    if (keyVal) payload.gemini_api_key = keyVal;
+
+    if (btnSave) btnSave.disabled = true;
+    try {
+        const resp = await fetch("/api/ocr/settings", {
+            method: "PATCH",
+            headers: {
+                "Content-Type": "application/json",
+                "X-CSRF-Token": getCsrfToken()
+            },
+            body: JSON.stringify(payload)
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.message || `HTTP ${resp.status}`);
+        currentOCRStatus = data;
+        renderOCRStatusPill(data);
+        closeOCRSettingsModal();
+        showToast("✓ OCR & Hibrit LLM ayarları kaydedildi.", "success");
+    } catch (err) {
+        showToast("Ayarlar kaydedilemedi: " + err.message, "error");
+    } finally {
+        if (btnSave) btnSave.disabled = false;
+    }
+}
+
+async function clearGeminiApiKey() {
+    const btnClr = document.getElementById("btn-clear-gemini-key");
+    if (btnClr) btnClr.disabled = true;
+    try {
+        const resp = await fetch("/api/ocr/settings", {
+            method: "PATCH",
+            headers: {
+                "Content-Type": "application/json",
+                "X-CSRF-Token": getCsrfToken()
+            },
+            body: JSON.stringify({ clear_gemini_api_key: true })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.message || `HTTP ${resp.status}`);
+        currentOCRStatus = data;
+        renderOCRStatusPill(data);
+        const inpKey = document.getElementById("ocr-setting-gemini-key");
+        const hintGemini = document.getElementById("ocr-modal-gemini-hint");
+        if (inpKey) inpKey.value = "";
+        if (hintGemini) {
+            hintGemini.innerText = "Kayıtlı anahtar yok";
+            hintGemini.className = "text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold";
+        }
+        updateOCRModalKvkkWarning();
+        showToast("Gemini API anahtarı temizlendi.", "info");
+    } catch (err) {
+        showToast("Anahtar temizleme hatası: " + err.message, "error");
+    } finally {
+        if (btnClr) btnClr.disabled = false;
+    }
+}
+
+window.onLanguageChanged = () => {
+    if (currentOCRStatus) renderOCRStatusPill(currentOCRStatus);
+};
 
 function setupITPAuditUI() {
     const fileInput = document.getElementById("itp-file-input");
@@ -4422,6 +4634,25 @@ function setupITPAuditUI() {
     const btnReAudit = document.getElementById("btn-re-audit-itp");
     const btnAddPipe = document.getElementById("btn-add-detected-pipe-to-project");
     const selStandard = document.getElementById("itp-override-standard");
+    const btnOpenOCR = document.getElementById("btn-open-ocr-settings");
+    const btnCloseOCR = document.getElementById("btn-close-ocr-settings");
+    const btnSaveOCR = document.getElementById("btn-save-ocr-settings");
+    const btnClrKey = document.getElementById("btn-clear-gemini-key");
+    const btnCancelAudit = document.getElementById("btn-cancel-itp-audit");
+
+    if (btnOpenOCR) btnOpenOCR.addEventListener("click", openOCRSettingsModal);
+    if (btnCloseOCR) btnCloseOCR.addEventListener("click", closeOCRSettingsModal);
+    if (btnSaveOCR) btnSaveOCR.addEventListener("click", saveOCRSettings);
+    if (btnClrKey) btnClrKey.addEventListener("click", clearGeminiApiKey);
+    ["ocr-setting-llm-enabled", "ocr-setting-llm-provider", "ocr-setting-gemini-key"].forEach(id => {
+        document.getElementById(id)?.addEventListener("change", updateOCRModalKvkkWarning);
+        document.getElementById(id)?.addEventListener("input", updateOCRModalKvkkWarning);
+    });
+    if (btnCancelAudit) {
+        btnCancelAudit.addEventListener("click", () => {
+            if (currentITPAbortController) currentITPAbortController.abort("user");
+        });
+    }
 
     if (fileInput && dropzoneLabel) {
         fileInput.addEventListener("change", () => {
@@ -4540,6 +4771,9 @@ function setupITPAuditUI() {
     if (btnExportExcel) {
         btnExportExcel.addEventListener("click", async () => {
             if (!currentITPAuditResult) return;
+            const originalHtml = btnExportExcel.innerHTML;
+            btnExportExcel.disabled = true;
+            btnExportExcel.innerHTML = `<span>⏳ Excel...</span>`;
             try {
                 const resp = await fetch("/api/itp/export-audit-report", {
                     method: "POST",
@@ -4563,6 +4797,9 @@ function setupITPAuditUI() {
             } catch (err) {
                 console.error("Export error:", err);
                 showToast("Rapor indirme hatası: " + err.message, "error");
+            } finally {
+                btnExportExcel.disabled = false;
+                btnExportExcel.innerHTML = originalHtml;
             }
         });
     }
@@ -4682,9 +4919,115 @@ function renderITPAlignmentPanel(meta, effectiveConfig) {
     }
 }
 
+function formatElapsedClock(sec) {
+    const m = String(Math.floor(sec / 60)).padStart(2, "0");
+    const s = String(sec % 60).padStart(2, "0");
+    return `${m}:${s}`;
+}
+
+function renderITPExtractionBanner({ status = "success", message = "", errorCode = null, needsReview = false, diagnostics = null } = {}) {
+    const banner = document.getElementById("itp-extraction-banner");
+    if (!banner) return;
+
+    if (status === "error") {
+        banner.className = "mb-4 p-4 rounded-2xl border border-rose-300 bg-rose-50 text-rose-950 shadow-sm";
+        banner.innerHTML = `
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                    <div class="flex items-center gap-2 mb-1">
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-200 text-rose-900">OCR / OKUMA HATASI</span>
+                        ${errorCode ? `<span class="font-mono text-[10px] text-rose-700">${esc(errorCode)}</span>` : ""}
+                    </div>
+                    <p class="text-xs font-semibold text-rose-900">${esc(message || "Dokümandan geçerli ITP tablosu çıkarılamadı.")}</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                    <button type="button" onclick="openOCRSettingsModal()" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-rose-300 text-rose-900 text-[11px] font-bold">⚙️ OCR / LLM Ayarları</button>
+                    <button type="button" onclick="document.getElementById('itp-file-input')?.click()" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-[11px] font-bold">📄 Farklı Dosya Seç</button>
+                    <button type="button" onclick="startITPAudit(null, true)" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold">⚡ Örnek Demo Yükle</button>
+                </div>
+            </div>`;
+        banner.classList.remove("hidden");
+        return;
+    }
+
+    const diag = diagnostics || {};
+    const parts = [];
+    if (diag.backend) parts.push(`Motor: <strong>${esc(diag.backend)}</strong>`);
+    if (diag.mean_confidence !== undefined && diag.mean_confidence !== null) {
+        parts.push(`Güven: <strong>%${Number(diag.mean_confidence).toFixed(0)}</strong>`);
+    }
+    if (diag.pages_total) {
+        parts.push(`Sayfa: <strong>${diag.pages_digital || 0} dijital / ${diag.pages_ocred || 0} OCR</strong> (toplam ${diag.pages_total})`);
+    }
+    if (diag.elapsed_ms !== undefined) parts.push(`Süre: <strong>${diag.elapsed_ms} ms</strong>`);
+    if (diag.llm_used) parts.push(`<span class="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold">LLM: ${esc(diag.llm_used)}</span>`);
+
+    if (needsReview || status === "warning") {
+        banner.className = "mb-4 p-4 rounded-2xl border border-amber-300 bg-amber-50 text-amber-950 shadow-sm";
+        banner.innerHTML = `
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                    <div class="text-xs font-extrabold text-amber-900 mb-1">⚠ İnsan Doğrulaması (HITL) Önerilir</div>
+                    <p class="text-[11px] text-amber-900">${esc(message || "Bazı satırlar OCR veya düşük güvenli eşleşmeyle okundu. Onay/dışa aktarma öncesi sarı işaretli satırları ✏️ ile kontrol edip düzeltebilirsiniz.")}</p>
+                    ${parts.length ? `<div class="mt-1.5 text-[10px] text-amber-800 flex flex-wrap gap-x-3 gap-y-1">${parts.join(" • ")}</div>` : ""}
+                </div>
+                <button type="button" onclick="filterITPTable('REVIEW_NEEDED')" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold shrink-0">İnceleme Gerekenleri Göster</button>
+            </div>`;
+        banner.classList.remove("hidden");
+    } else if (parts.length > 0) {
+        banner.className = "mb-4 p-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 text-emerald-950 shadow-sm";
+        banner.innerHTML = `<div class="text-[11px] text-emerald-900 flex flex-wrap items-center gap-x-3 gap-y-1"><span>✓ <strong>Okuma Kaynağı:</strong></span>${parts.join(" • ")}</div>`;
+        banner.classList.remove("hidden");
+    } else {
+        banner.classList.add("hidden");
+    }
+}
+
+function resetITPAuditOnError(message, errorCode = null, diagnostics = null) {
+    currentITPAuditResult = null;
+    currentITPExtractedItems = [];
+    currentITPVariantAudits = [];
+    currentITPScopeVariants = [];
+    editingITPUploadedIdx = null;
+    currentITPOCRDiagnostics = diagnostics;
+
+    document.getElementById("itp-alignment-panel")?.classList.add("hidden");
+    document.getElementById("itp-variant-tabs")?.classList.add("hidden");
+    const btnExcel = document.getElementById("btn-export-itp-excel");
+    const btnPdf = document.getElementById("btn-export-itp-pdf");
+    if (btnExcel) btnExcel.disabled = true;
+    if (btnPdf) btnPdf.disabled = true;
+
+    ["itp-kpi-total", "itp-kpi-pass", "itp-kpi-more", "itp-kpi-fail"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerText = "--";
+    });
+    const elScore = document.getElementById("itp-score-percent");
+    const elBar = document.getElementById("itp-score-bar");
+    const elVerdict = document.getElementById("itp-verdict-badge");
+    const tbody = document.getElementById("itp-audit-table-body");
+    const countLabel = document.getElementById("itp-table-count-label");
+    if (elScore) elScore.innerText = "%0.0";
+    if (elBar) elBar.style.width = "0%";
+    if (elVerdict) {
+        elVerdict.className = "px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-200";
+        elVerdict.innerText = "❌ Okuma Başarısız";
+    }
+    if (countLabel) countLabel.innerText = "Okuma başarısız — sonuç üretilmedi";
+    if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="8" class="text-center py-8 text-rose-600 text-xs font-semibold">${esc(message || "Dokümandan geçerli bir ITP tablosu çıkarılamadı.")}</td></tr>`;
+    }
+    renderITPExtractionBanner({ status: "error", message, errorCode, diagnostics });
+}
+
 async function startITPAudit(file = null, useDemo = false) {
     const statusText = document.getElementById("itp-upload-status-text");
     const btnStart = document.getElementById("btn-start-itp-audit");
+    const btnDemo = document.getElementById("btn-load-demo-itp");
+    const fileInput = document.getElementById("itp-file-input");
+    const progressStrip = document.getElementById("itp-ocr-progress");
+    const progressStage = document.getElementById("itp-ocr-progress-stage");
+    const elapsedEl = document.getElementById("itp-ocr-elapsed");
     const select = document.getElementById("itp-target-pipe-select");
 
     const selectedVal = select?.value || "auto";
@@ -4723,8 +5066,31 @@ async function startITPAudit(file = null, useDemo = false) {
         }
     }
 
-    if (statusText) statusText.innerText = "⏳ Unlimited-OCR dokümanı okuyor ve tabloları analiz ediyor...";
+    if (currentITPAbortController) {
+        try { currentITPAbortController.abort("superseded"); } catch (_) {}
+    }
+    const controller = new AbortController();
+    currentITPAbortController = controller;
+    const timeoutId = setTimeout(() => controller.abort("timeout"), 90000);
+
+    let elapsedSec = 0;
+    if (currentITPElapsedTimer) clearInterval(currentITPElapsedTimer);
+    if (elapsedEl) elapsedEl.innerText = "00:00";
+    if (progressStage) {
+        progressStage.innerText = useDemo
+            ? "⏳ Örnek BOTAŞ ITP verisi hazırlanıyor..."
+            : "⏳ Doküman OCR & Tablo motoruyla okunuyor...";
+    }
+    progressStrip?.classList.remove("hidden");
+    currentITPElapsedTimer = setInterval(() => {
+        elapsedSec += 1;
+        if (elapsedEl) elapsedEl.innerText = formatElapsedClock(elapsedSec);
+    }, 1000);
+
+    if (statusText) statusText.innerText = "⏳ Doküman okunuyor ve standartlarla karşılaştırılıyor...";
     if (btnStart) btnStart.disabled = true;
+    if (btnDemo) btnDemo.disabled = true;
+    if (fileInput) fileInput.disabled = true;
 
     try {
         const formData = new FormData();
@@ -4734,53 +5100,100 @@ async function startITPAudit(file = null, useDemo = false) {
 
         const resp = await fetch("/api/itp/upload-and-audit", {
             method: "POST",
-            body: formData
+            body: formData,
+            signal: controller.signal
         });
-        const res = await resp.json();
 
-        if (res.status === "success" || res.status === "warning") {
-            currentITPAuditResult = res.audit_result;
-            currentITPExtractedItems = res.extracted_items || [];
-            currentITPDetectedMeta = res.detected_metadata || null;
-            currentITPEffectiveConfig = res.effective_config || pipeConfig;
-            currentITPVariantAudits = res.variant_audits || [];
-            currentITPScopeVariants = res.scope_variants || (res.detected_metadata?.scope_variants || []);
-            currentITPSourceFilename = res.source || file?.name || "";
+        let res = null;
+        try {
+            res = await resp.json();
+        } catch (_) {
+            res = null;
+        }
+        if (!resp.ok) {
+            throw new Error(res?.message || `Sunucu hatası (HTTP ${resp.status})`);
+        }
+        if (!res || res.status === "error" || !res.audit_result) {
+            const failMsg = res?.message || res?.warning_message || "Dokümandan geçerli bir ITP test tablosu çıkarılamadı.";
+            resetITPAuditOnError(failMsg, res?.error_code || "empty_text", res?.ocr_diagnostics || null);
+            if (statusText) statusText.innerText = "❌ Hata: " + failMsg;
+            showToast(failMsg, "error");
+            return;
+        }
 
-            renderITPAlignmentPanel(res.detected_metadata, res.effective_config);
-            renderITPVariantTabs(currentITPVariantAudits, currentITPScopeVariants);
-            renderITPAuditResult(res.audit_result);
+        editingITPUploadedIdx = null;
+        currentITPAuditResult = res.audit_result;
+        currentITPExtractedItems = res.extracted_items || [];
+        currentITPDetectedMeta = res.detected_metadata || null;
+        currentITPEffectiveConfig = res.effective_config || pipeConfig;
+        currentITPVariantAudits = res.variant_audits || [];
+        currentITPScopeVariants = res.scope_variants || (res.detected_metadata?.scope_variants || []);
+        currentITPSourceFilename = res.source || file?.name || "";
+        currentITPOCRDiagnostics = res.ocr_diagnostics || null;
 
-            // Persist latest audit in browser LocalStorage (R3 Solution)
-            try {
-                localStorage.setItem("api5l_latest_itp_audit", JSON.stringify({
-                    source: res.source || "ITP Document",
-                    timestamp: new Date().toISOString(),
-                    detected_metadata: res.detected_metadata,
-                    effective_config: res.effective_config,
-                    audit_result: res.audit_result
-                }));
-            } catch (e) {
-                console.warn("LocalStorage save error for ITP audit:", e);
-            }
+        renderITPAlignmentPanel(res.detected_metadata, res.effective_config);
+        renderITPVariantTabs(currentITPVariantAudits, currentITPScopeVariants);
+        renderITPAuditResult(res.audit_result);
+        renderITPExtractionBanner({
+            status: res.status || "success",
+            message: res.warning_message || "",
+            needsReview: Boolean(res.needs_human_review),
+            diagnostics: res.ocr_diagnostics || null
+        });
 
-            if (res.is_fallback || res.status === "warning" || res.warning_message) {
-                const warnMsg = res.warning_message || "Referans ITP şablonu yüklendi.";
-                if (statusText) statusText.innerHTML = `<span class="text-amber-600 font-semibold">${esc(warnMsg)}</span>`;
-                showToast(warnMsg, "warning");
-            } else {
-                if (statusText) statusText.innerText = `✓ Denetim tamamlandı (${res.source || "ITP"}).`;
-                showToast("ITP dokümanı başarıyla okundu ve denetlendi!", "success");
-            }
+        try {
+            localStorage.setItem("api5l_latest_itp_audit", JSON.stringify({
+                source: res.source || "ITP Document",
+                timestamp: new Date().toISOString(),
+                detected_metadata: res.detected_metadata,
+                effective_config: res.effective_config,
+                extracted_items: currentITPExtractedItems,
+                audit_result: res.audit_result,
+                ocr_diagnostics: res.ocr_diagnostics || null
+            }));
+        } catch (e) {
+            console.warn("LocalStorage save error for ITP audit:", e);
+        }
+
+        if (res.status === "warning" || res.warning_message) {
+            const warnMsg = res.warning_message || "Doküman inceleme uyarısı.";
+            if (statusText) statusText.innerHTML = `<span class="text-amber-600 font-semibold">${esc(warnMsg)}</span>`;
+            showToast(warnMsg, "warning");
         } else {
-            throw new Error(res.message || "Denetim başarısız oldu.");
+            if (statusText) statusText.innerText = `✓ Denetim tamamlandı (${res.source || "ITP"}).`;
+            showToast("ITP dokümanı başarıyla okundu ve denetlendi!", "success");
         }
     } catch (err) {
         console.error("ITP Audit error:", err);
-        if (statusText) statusText.innerText = "❌ Hata: " + err.message;
-        showToast("ITP Denetim hatası: " + err.message, "error");
+        let msg = err.message || "Bilinmeyen hata";
+        let code = null;
+        if (err.name === "AbortError" || controller.signal.aborted) {
+            const reason = controller.signal.reason;
+            if (reason === "user") {
+                msg = "Okuma kullanıcı tarafından iptal edildi.";
+                if (statusText) statusText.innerText = msg;
+                showToast(msg, "info");
+                return;
+            }
+            if (reason === "timeout") {
+                msg = "OCR okuma işlemi 90 saniye zaman aşımına uğradı.";
+                code = "ocr_timeout";
+            }
+        }
+        resetITPAuditOnError(msg, code, null);
+        if (statusText) statusText.innerText = "❌ Hata: " + msg;
+        showToast("ITP Denetim hatası: " + msg, "error");
     } finally {
+        clearTimeout(timeoutId);
+        if (currentITPElapsedTimer) {
+            clearInterval(currentITPElapsedTimer);
+            currentITPElapsedTimer = null;
+        }
+        if (currentITPAbortController === controller) currentITPAbortController = null;
+        progressStrip?.classList.add("hidden");
         if (btnStart) btnStart.disabled = false;
+        if (btnDemo) btnDemo.disabled = false;
+        if (fileInput) fileInput.disabled = false;
     }
 }
 
@@ -4838,12 +5251,13 @@ function renderITPAuditResult(auditData) {
     const elBar = document.getElementById("itp-score-bar");
     const elVerdict = document.getElementById("itp-verdict-badge");
     const btnExcel = document.getElementById("btn-export-itp-excel");
+    const btnPdf = document.getElementById("btn-export-itp-pdf");
 
-    if (elTotal) elTotal.innerText = kpi.total_tests_audited || rows.length;
+    if (elTotal) elTotal.innerText = kpi.total_tests_audited ?? rows.length;
     if (elPass) elPass.innerText = kpi.compliant_count || 0;
     if (elMore) elMore.innerText = kpi.more_stringent_count || 0;
     if (elFail) elFail.innerText = kpi.non_compliant_count || 0;
-    
+
     const score = kpi.compliance_score_percent !== undefined ? kpi.compliance_score_percent : 100.0;
     if (elScore) elScore.innerText = `%${score.toFixed(1)}`;
     if (elBar) elBar.style.width = `${score}%`;
@@ -4864,11 +5278,70 @@ function renderITPAuditResult(auditData) {
         }
     }
 
-    if (btnExcel) btnExcel.disabled = false;
-    const btnPdf = document.getElementById("btn-export-itp-pdf");
-    if (btnPdf) btnPdf.disabled = false;
+    const canExport = kpi.overall_verdict !== "NON_ITP_DOCUMENT" && rows.length > 0;
+    if (btnExcel) btnExcel.disabled = !canExport;
+    if (btnPdf) btnPdf.disabled = !canExport;
 
     renderITPAuditTable(rows);
+}
+
+function getITPRowReviewMeta(row) {
+    const idx = row.matched_uploaded_idx;
+    const matchedItem = (idx !== undefined && idx !== null && currentITPExtractedItems[idx]) || null;
+    const rowConf = matchedItem?.reading_confidence || (matchedItem ? "HIGH" : "NOT_DETECTED");
+    const unreadFreq = (row.uploaded_frequency || "").includes("Tablodan Okunamadı");
+    const unreadCrit = (row.uploaded_criteria || "").includes("Tablodan Okunamadı");
+    const needsReview = rowConf === "LOW" || rowConf === "NOT_DETECTED" || unreadFreq || unreadCrit;
+    return { idx, matchedItem, rowConf, needsReview };
+}
+
+function startITPRowEdit(uploadedIdx) {
+    editingITPUploadedIdx = uploadedIdx;
+    if (currentITPAuditResult?.audit_rows) {
+        renderITPAuditTable(currentITPAuditResult.audit_rows);
+    }
+}
+
+function cancelITPRowEdit() {
+    editingITPUploadedIdx = null;
+    if (currentITPAuditResult?.audit_rows) {
+        renderITPAuditTable(currentITPAuditResult.audit_rows);
+    }
+}
+
+async function saveITPRowEdit(uploadedIdx) {
+    if (uploadedIdx === undefined || uploadedIdx === null || !currentITPExtractedItems[uploadedIdx]) return;
+    const freqInput = document.getElementById(`itp-edit-freq-${uploadedIdx}`);
+    const critInput = document.getElementById(`itp-edit-crit-${uploadedIdx}`);
+    const newFreq = (freqInput?.value || "").trim() || "— (Tablodan Okunamadı)";
+    const newCrit = (critInput?.value || "").trim() || "— (Tablodan Okunamadı)";
+
+    currentITPExtractedItems[uploadedIdx] = Object.assign({}, currentITPExtractedItems[uploadedIdx], {
+        test_frequency: newFreq,
+        acceptance_criteria: newCrit,
+        reading_confidence: "HIGH"
+    });
+    editingITPUploadedIdx = null;
+
+    try {
+        const resp = await fetch("/api/itp/audit-manual", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                items: currentITPExtractedItems,
+                pipe_config: currentITPEffectiveConfig || {}
+            })
+        });
+        const res = await resp.json();
+        if (!resp.ok || res.status !== "success" || !res.audit_result) {
+            throw new Error(res.message || "Satır yeniden denetlenemedi.");
+        }
+        currentITPAuditResult = res.audit_result;
+        renderITPAuditResult(res.audit_result);
+        showToast("✓ Satır güncellendi ve standartlara göre yeniden denetlendi.", "success");
+    } catch (err) {
+        showToast("Satır güncelleme hatası: " + err.message, "error");
+    }
 }
 
 function renderITPAuditTable(rows) {
@@ -4877,7 +5350,9 @@ function renderITPAuditTable(rows) {
     if (!tbody) return;
 
     let filteredRows = rows;
-    if (currentITPFilter && currentITPFilter !== "ALL") {
+    if (currentITPFilter === "REVIEW_NEEDED") {
+        filteredRows = rows.filter(r => getITPRowReviewMeta(r).needsReview);
+    } else if (currentITPFilter && currentITPFilter !== "ALL") {
         filteredRows = rows.filter(r => r.status === currentITPFilter);
     }
 
@@ -4898,6 +5373,9 @@ function renderITPAuditTable(rows) {
     let html = "";
     filteredRows.forEach((row, i) => {
         const st = row.status || "COMPLIANT";
+        const reviewMeta = getITPRowReviewMeta(row);
+        const isEditing = reviewMeta.matchedItem && editingITPUploadedIdx === reviewMeta.idx;
+
         let badgeHtml = "";
         let rowBg = i % 2 === 0 ? "bg-white" : "bg-slate-50/50";
 
@@ -4911,8 +5389,30 @@ function renderITPAuditTable(rows) {
             badgeHtml = `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">🟢 Uyumlu</span>`;
         }
 
+        const reviewBorder = reviewMeta.needsReview ? "border-l-4 border-amber-500" : "";
+        let confPill = "";
+        if (reviewMeta.rowConf === "NOT_DETECTED") {
+            confPill = `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-orange-100 text-orange-800 border border-orange-200 ml-1">⚠ Tespit Edilemedi</span>`;
+        } else if (reviewMeta.needsReview) {
+            confPill = `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200 ml-1">⚠ Düşük Güven</span>`;
+        }
+
+        const freqCell = isEditing
+            ? `<input id="itp-edit-freq-${reviewMeta.idx}" type="text" value="${esc(reviewMeta.matchedItem.test_frequency || row.uploaded_frequency || '')}" class="w-full text-[11px] border border-indigo-400 rounded px-1.5 py-1 bg-white font-semibold">`
+            : `<div class="flex items-start justify-between gap-1"><span class="font-semibold block">${esc(row.uploaded_frequency || "—")}</span>${reviewMeta.matchedItem ? `<button type="button" onclick="startITPRowEdit(${reviewMeta.idx})" title="Satırı düzenle" class="text-[11px] text-slate-400 hover:text-indigo-600 shrink-0">✏️</button>` : ""}</div>`;
+
+        const critCell = isEditing
+            ? `<div class="space-y-1">
+                    <input id="itp-edit-crit-${reviewMeta.idx}" type="text" value="${esc(reviewMeta.matchedItem.acceptance_criteria || row.uploaded_criteria || '')}" class="w-full text-[11px] border border-indigo-400 rounded px-1.5 py-1 bg-white font-semibold">
+                    <div class="flex items-center gap-1">
+                        <button type="button" onclick="saveITPRowEdit(${reviewMeta.idx})" class="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold">✓ Kaydet</button>
+                        <button type="button" onclick="cancelITPRowEdit()" class="px-2 py-0.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-700 text-[10px] font-bold">✕</button>
+                    </div>
+               </div>`
+            : `<span class="font-semibold block">${esc(row.uploaded_criteria || "—")}</span>`;
+
         html += `
-            <tr class="${rowBg} hover:bg-indigo-50/30 transition">
+            <tr class="${rowBg} ${reviewBorder} hover:bg-indigo-50/30 transition">
                 <td class="py-2.5 px-3 align-top border-b border-slate-100">
                     <span class="font-bold text-slate-900 block">${esc(row.test_name)}</span>
                     <span class="text-[10px] text-slate-500 font-semibold">${esc(row.category || "Muayene")}</span>
@@ -4925,20 +5425,20 @@ function renderITPAuditTable(rows) {
                     ${row.ndt_acceptance_level ? `<span class="text-[10px] text-blue-700 block mt-0.5">${esc(row.ndt_acceptance_level)}</span>` : ""}
                 </td>
                 <td class="py-2.5 px-3 align-top border-b border-slate-100 text-slate-700">
-                    <span class="font-semibold block">${esc(row.uploaded_frequency || "—")}</span>
+                    ${freqCell}
                 </td>
                 <td class="py-2.5 px-3 align-top border-b border-slate-100 text-slate-800 bg-slate-50/50 font-semibold">
                     <span class="block">${esc(row.standard_frequency || "—")}</span>
                     <span class="text-[10px] text-slate-500 font-normal block mt-0.5">${esc(row.table_ref || "")}</span>
                 </td>
                 <td class="py-2.5 px-3 align-top border-b border-slate-100 text-slate-700">
-                    <span class="font-semibold block">${esc(row.uploaded_criteria || "—")}</span>
+                    ${critCell}
                 </td>
                 <td class="py-2.5 px-3 align-top border-b border-slate-100 text-blue-950 bg-blue-50/20 font-semibold">
                     <span class="block leading-snug">${esc(row.standard_criteria || "—")}</span>
                 </td>
                 <td class="py-2.5 px-3 align-top border-b border-slate-100">
-                    <div class="mb-1">${badgeHtml}</div>
+                    <div class="mb-1 flex flex-wrap items-center gap-1">${badgeHtml}${confPill}</div>
                     <p class="text-[11px] leading-snug font-normal ${st === 'NON_COMPLIANT' ? 'text-rose-900 font-semibold' : 'text-slate-600'}">${esc(row.audit_remarks || "")}</p>
                     <span class="text-[10px] text-slate-400 block mt-1 font-mono">${esc(row.clause_ref || "")}</span>
                 </td>
@@ -4955,12 +5455,14 @@ function filterITPTable(filterType) {
     const btnFail = document.getElementById("filter-btn-fail");
     const btnMore = document.getElementById("filter-btn-more");
     const btnPass = document.getElementById("filter-btn-pass");
+    const btnReview = document.getElementById("filter-btn-review");
 
     const btns = [
         { el: btnAll, active: filterType === "ALL", cls: "bg-slate-800 text-white" },
         { el: btnFail, active: filterType === "NON_COMPLIANT", cls: "bg-rose-700 text-white" },
         { el: btnMore, active: filterType === "MORE_STRINGENT", cls: "bg-amber-700 text-white" },
-        { el: btnPass, active: filterType === "COMPLIANT", cls: "bg-emerald-700 text-white" }
+        { el: btnPass, active: filterType === "COMPLIANT", cls: "bg-emerald-700 text-white" },
+        { el: btnReview, active: filterType === "REVIEW_NEEDED", cls: "bg-orange-600 text-white" }
     ];
 
     btns.forEach(b => {
@@ -4986,11 +5488,16 @@ function loadSavedITPAuditFromStorage() {
                 currentITPAuditResult = data.audit_result;
                 currentITPDetectedMeta = data.detected_metadata || null;
                 currentITPEffectiveConfig = data.effective_config || null;
+                currentITPExtractedItems = data.extracted_items || [];
                 currentITPSourceFilename = data.source || "";
+                currentITPOCRDiagnostics = data.ocr_diagnostics || null;
                 if (data.detected_metadata) {
                     renderITPAlignmentPanel(data.detected_metadata, data.effective_config);
                 }
                 renderITPAuditResult(data.audit_result);
+                if (data.ocr_diagnostics) {
+                    renderITPExtractionBanner({ status: "success", diagnostics: data.ocr_diagnostics });
+                }
                 const statusText = document.getElementById("itp-upload-status-text");
                 if (statusText) statusText.innerText = `📁 Kayıtlı denetim yüklendi (${data.source || "ITP"}).`;
             }

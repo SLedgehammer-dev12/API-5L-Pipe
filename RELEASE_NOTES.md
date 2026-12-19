@@ -1,3 +1,38 @@
+# Sürüm Notları / Release Notes - v2.14.0
+
+## 🧠 API 5L PSL1/PSL2 & BOTAŞ Boru Kalite Güvence — Air-Gapped OCRia-nano, Hibrit OCR/Excel/LLM & HITL ITP Denetçisi (v2.14.0)
+
+Bu sürüm (**v2.14.0**), ITP (Muayene ve Test Planı) doküman okuma altyapısını tamamen yenileyerek **çevrimdışı gömülü `OCRia-nano` sinirsel tablo motoru (Seçenek B)**, **çok katmanlı işletim sistemi OCR / Tesseract TSV / doğrudan `.xlsx` & `.xls` okuma**, **fail-closed güvenlik kapıları**, **isteğe bağlı Katman-3 Hibrit LLM desteği (yerel Ollama veya Google Gemini)** ve **insan doğrulamalı (HITL) denetim arayüzünü** sunar.
+
+---
+
+### 🌟 v2.14.0 ile Gelen Başlıca Yenilikler ve İyileştirmeler
+
+1. **🧠 Çevrimdışı `OCRia-nano` (`liteparse`) & Çok Katmanlı Yerel OCR Altyapısı ([`core/ocr_backends.py`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/core/ocr_backends.py)):**
+   - **Seçenek B (Air-Gapped Paketleme):** 95.5 MB boyutundaki `ocria-nano` ONNX model paketi [`tools/bundle_ocria_model.py`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/tools/bundle_ocria_model.py) ile masaüstü paketlere (`.dmg` / `.exe`) gömülür; internet olmadan taranmış ITP tablolarını okur.
+   - **Çapraz Platform Yedekleme Sırası (`auto`):** `OCRia-nano` → macOS Apple Vision (`ocrmac`) → Windows WinRT OCR → Tesseract TSV + uzamsal koordinat (`bbox`) tablo yeniden yapılandırma ve 4 yönlü otomatik açı denemesi.
+   - **PIL Ön İşleme:** EXIF döndürme, düşük çözünürlük ölçekleme, renkli kaşe/mühür bastırma, dengesiz ışık normalizasyonu ve ±4° eğrilik düzeltme.
+   - **Doğrudan Excel (`.xlsx` / `.xls`) Desteği:** ZIP-bomba, makro (`.bin` / `vbaProject`) ve dış bağlantı korumalı doğrudan elektronik tablo çıkarımı.
+
+2. **🛡️ Fail-Closed Güvenlik & Hibrit PDF Sayfa Ayrımı ([`core/unlimited_ocr_engine.py`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/core/unlimited_ocr_engine.py), [`core/schemas.py`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/core/schemas.py)):**
+   - Gerçek doküman yüklemelerinde başarısız okuma durumunda sessiz örnek/demo veri ikamesi kaldırıldı; yapılandırılmış `error_code` (`empty_file`, `encrypted_pdf`, `corrupt_pdf`, `corrupt_image`, `corrupt_spreadsheet`, `ocr_unavailable`, `ocr_timeout`) ile güvenli durdurma uygulanır.
+   - Sayfa bazında hibrit PDF işleme (dijital sayfalar `find_tables()`, taranmış sayfalar yerel OCR kuyruğuna), şifreli PDF engeli, piksel/sayfa/zaman sınırı ve uzak OCR API SSRF koruması (IPv6-eşlenmiş adresler dahil).
+
+3. **🤖 İsteğe Bağlı Katman-3 Hibrit LLM & Gizli Anahtar İzolasyonu ([`core/ocr_llm_fallback.py`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/core/ocr_llm_fallback.py), [`app.py`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/app.py)):**
+   - Varsayılan olarak **kapalıdır**; yalnızca kullanıcı etkinleştirdiğinde ve yerel OCR düşük güven verdiğinde çalışır (`auto` modunda önce `127.0.0.1` Ollama, yoksa Gemini).
+   - `GET /api/ocr/status` ve `X-CSRF-Token` + yerel `Host`/`Origin` korumalı `PATCH /api/ocr/settings` eklendi; Gemini API anahtarı `0o600` izinli `ocr_secrets.json` dosyasında izole edilir.
+   - Halüsinasyon önleme: LLM satırları `ExtractedITPItem` şemasıyla doğrulanır ve `reading_confidence = "MEDIUM"` sınırını aşamaz.
+
+4. **🎛️ Yeni Arayüz, OCR/LLM Ayar Modalı & HITL Satır Düzenleme ([`templates/index.html`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/templates/index.html), [`static/js/app.js`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/static/js/app.js), [`static/js/i18n.js`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/static/js/i18n.js), [`core/i18n.py`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/core/i18n.py)):**
+   - Dinamik motor durum rozeti (`#itp-ocr-status-pill`), **OCR / LLM Ayar Modalı** (canlı **KVKK / Veri Gizliliği** uyarısı dahil), 90 sn iptal edilebilir tarama çubuğu ve okuma kaynağı/kurtarma bandı.
+   - **HITL İnceleme:** `İnceleme Gerekli (⚠)` filtresi, düşük güvenli satır vurgusu ve satır içi `✏️` düzenleme + yeniden denetleme akışı (tam TR/EN i18n uyumlu).
+
+5. **✅ Test & Kalite Güvencesi:**
+   - `pytest -q`: **123 passed, 2 skipped** (canlı `OCRia-nano` taranmış PDF testi, `.xlsx` testleri, CSRF/`0o600` izolasyon testleri ve arayüz kontrolleri dahil).
+   - Golden master regresyon testleri: **2 passed, 2 skipped**; `ruff check .` ve canlı tarayıcı uçtan uca ITP/OCR/HITL arayüz doğrulaması geçti.
+
+---
+
 # Sürüm Notları / Release Notes - v2.13.0
 
 ## 🚀 API 5L PSL1/PSL2 & BOTAŞ Boru Kalite Güvence, Et Kalınlığı Tasarım ve Akıllı ITP Denetim Süiti (v2.13.0)

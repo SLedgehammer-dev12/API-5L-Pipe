@@ -22,6 +22,14 @@ if "%VERSION%"=="" set VERSION=0.0.0
 echo 🔨 Bagimliliklar yukleniyor...
 python -m pip install -r requirements.txt pyinstaller --quiet
 
+echo 🧠 OCRia-nano cevrimdisi modeli hazirlaniyor...
+python tools\bundle_ocria_model.py
+if %errorlevel% neq 0 (
+    echo [HATA] OCRia-nano modeli hazirlanamadi!
+    pause
+    exit /b 1
+)
+
 echo 🔨 Temiz .exe derleniyor (Antivirus-Safe, No-UPX)...
 pyinstaller --name "API-5L-Pipe-Windows-x64-v%VERSION%" ^
     --onefile ^
@@ -32,6 +40,8 @@ pyinstaller --name "API-5L-Pipe-Windows-x64-v%VERSION%" ^
     --add-data "static;static" ^
     --add-data "templates;templates" ^
     --add-data "core;core" ^
+    --add-data "models\ocria-nano;models\ocria-nano" ^
+    --collect-submodules "core" ^
     --hidden-import "app" ^
     --hidden-import "core" ^
     --hidden-import "core.database" ^
@@ -52,13 +62,29 @@ pyinstaller --name "API-5L-Pipe-Windows-x64-v%VERSION%" ^
     --hidden-import "uvicorn.lifespan" ^
     --hidden-import "uvicorn.lifespan.on" ^
     --hidden-import "fastapi" ^
+    --hidden-import "multipart" ^
+    --hidden-import "python_multipart" ^
     --hidden-import "openpyxl" ^
     --hidden-import "jinja2" ^
     --hidden-import "pydantic" ^
+    --hidden-import "PIL" ^
+    --hidden-import "defusedxml" ^
+    --hidden-import "xlrd" ^
+    --hidden-import "pypdf" ^
+    --hidden-import "pytesseract" ^
     --hidden-import "core.pdf_exporter" ^
     --hidden-import "core.unlimited_ocr_engine" ^
     --hidden-import "core.itp_audit_engine" ^
     --hidden-import "core.sawh_engine" ^
+    --collect-all liteparse ^
+    --collect-submodules winrt ^
+    --copy-metadata "winrt-runtime" ^
+    --copy-metadata "winrt-Windows.Foundation" ^
+    --copy-metadata "winrt-Windows.Foundation.Collections" ^
+    --copy-metadata "winrt-Windows.Globalization" ^
+    --copy-metadata "winrt-Windows.Graphics.Imaging" ^
+    --copy-metadata "winrt-Windows.Media.Ocr" ^
+    --copy-metadata "winrt-Windows.Storage.Streams" ^
     --collect-all reportlab ^
     --collect-all fitz ^
     --collect-all httpx ^

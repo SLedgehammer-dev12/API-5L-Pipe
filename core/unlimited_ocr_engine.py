@@ -13,15 +13,72 @@ extracting structured Inspection & Test Plan (ITP) tables containing:
     - Clause Reference (Şartname Maddesi)
 """
 
-import json
+import ipaddress
 import logging
+import os
 import re
+import socket
+import time
+import urllib.parse
 from typing import Any, Dict, List, Optional
+
+import httpx
+from pydantic import ValidationError
 
 from core.database import get_pipe_size_by_mm
 from core.itp_criteria_parser import norm_tr
+from core.ocr_backends import (
+    extract_ocr_from_image,
+    extract_ocr_from_pdf_pages,
+    extract_spreadsheet_tables,
+)
+from core.ocr_llm_fallback import (
+    extract_itp_with_llm,
+    get_ocr_runtime_config,
+    is_llm_fallback_active,
+)
+from core.schemas import ExtractedITPItem
 
 logger = logging.getLogger(__name__)
+
+MAX_PDF_PAGES = 100
+MAX_OCR_PAGES = 20
+OCR_TOTAL_TIMEOUT_S = 60.0
+MAX_REMOTE_OCR_BYTES = 5 * 1024 * 1024
+
+try:
+    from PIL import Image as _PILImage
+
+    _PILImage.MAX_IMAGE_PIXELS = 25_000_000
+except Exception:
+    pass
+
+
+def _is_forbidden_remote_host(hostname: str) -> bool:
+    """Reject link-local / cloud-metadata / unspecified IP targets for SSRF defense."""
+    if not hostname:
+        return True
+    try:
+        infos = socket.getaddrinfo(hostname, None)
+    except OSError:
+        # Allow DNS failure to fail normally on request unless clearly IP literal
+        try:
+            ip = ipaddress.ip_address(hostname.strip("[]"))
+            ip = getattr(ip, "ipv4_mapped", None) or ip
+            return ip.is_link_local or ip.is_multicast or ip.is_unspecified
+        except ValueError:
+            return False
+    for info in infos:
+        addr = info[4][0]
+        try:
+            ip = ipaddress.ip_address(addr)
+            ip = getattr(ip, "ipv4_mapped", None) or ip
+            if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+                return True
+        except ValueError:
+            continue
+    return False
+
 
 
 class UnlimitedOCREngine:
@@ -87,169 +144,488 @@ class UnlimitedOCREngine:
         cls,
         file_bytes: bytes,
         filename: str = "itp_document.pdf",
-        api_endpoint: Optional[str] = None
+        api_endpoint: Optional[str] = None,
+        ocr_backend: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Parses a PDF or image file into structured ITP records.
-        Uses native PyMuPDF find_tables() table extraction, Unlimited-OCR worker/API if configured,
-        or semantic pattern parsing with strict column isolation.
+        Parses a PDF, spreadsheet, or image file into structured ITP records.
+        Uses native PyMuPDF find_tables() per digital page, local OCR for scanned pages/images,
+        optional remote/LLM fallback if configured, or fails closed with structured error codes.
         """
-        import os
-        filename_lower = filename.lower()
+        start_ts = time.monotonic()
+        filename_lower = (filename or "itp_document.pdf").lower()
         extracted_text = ""
         tables_found: List[Dict[str, Any]] = []
-        is_fallback = False
-        warning_msg = None
+        warning_msg: Optional[str] = None
+        error_code: Optional[str] = None
+        diag: Dict[str, Any] = {
+            "backend": "none",
+            "mean_confidence": None,
+            "pages_total": 0,
+            "pages_digital": 0,
+            "pages_ocred": 0,
+            "llm_used": None,
+            "elapsed_ms": 0,
+            "truncated": False,
+        }
 
-        # Resolve API endpoint from parameter or environment variable
+        if not file_bytes:
+            return cls._build_error_result(
+                filename=filename,
+                error_code="empty_file",
+                warning_message="Yüklenen dosya boş.",
+                diag=diag,
+                start_ts=start_ts,
+            )
+
+        # Resolve API endpoint and runtime OCR backend preference
         endpoint = api_endpoint or os.getenv("UNLIMITED_OCR_API_URL")
+        if ocr_backend is None:
+            ocr_backend = get_ocr_runtime_config().get("ocr_backend", "auto")
 
-        # 1. Attempt PDF Native Table Extraction or Direct Image OCR
+        # 1. Attempt PDF Native Table Extraction, Direct Spreadsheet, or Image OCR
         if filename_lower.endswith(".pdf"):
-            extracted_text, raw_tables = cls._extract_pdf_layers(file_bytes)
-            if raw_tables:
-                tables_found.extend(raw_tables)
-        elif any(filename_lower.endswith(ext) for ext in (".png", ".jpg", ".jpeg", ".bmp", ".tiff")):
+            pdf_res = cls._extract_pdf_layers(file_bytes, ocr_backend=ocr_backend)
+            extracted_text = pdf_res["text"]
+            tables_found.extend(pdf_res["tables"])
+            error_code = pdf_res.get("error_code")
+            warning_msg = pdf_res.get("warning_message")
+            diag.update(pdf_res.get("diag", {}))
+        elif filename_lower.endswith((".xlsx", ".xls")):
             try:
-                import io
-                from PIL import Image
-                import pytesseract
-                Image.MAX_IMAGE_PIXELS = 25_000_000
-                with Image.open(io.BytesIO(file_bytes), formats=("PNG", "JPEG", "BMP", "TIFF")) as img:
-                    img.thumbnail((2500, 2500))
-                    extracted_text = pytesseract.image_to_string(img, lang="tur+eng", timeout=15)
-            except Exception as e_img:
-                logger.debug(f"Direct image OCR failed: {e_img}")
+                sheet_text, matrices = extract_spreadsheet_tables(file_bytes, filename)
+                extracted_text = sheet_text
+                seen_rows: set = set()
+                table_state: Optional[Dict[str, Any]] = None
+                for raw_df in matrices:
+                    parsed, table_state = cls._parse_table_matrix_into_itp(raw_df, table_state)
+                    for item in parsed:
+                        row_key = (item["test_name"], item["test_frequency"], item["acceptance_criteria"])
+                        if row_key not in seen_rows:
+                            seen_rows.add(row_key)
+                            item["reading_confidence"] = "HIGH"
+                            tables_found.append(item)
+                diag.update(
+                    {
+                        "backend": "spreadsheet",
+                        "mean_confidence": 100.0 if tables_found else None,
+                        "pages_total": len(matrices),
+                        "pages_digital": len(matrices),
+                        "pages_ocred": 0,
+                    }
+                )
+            except Exception as e_xls:
+                logger.debug(f"Spreadsheet extraction failed ({filename_lower}): {e_xls}")
+                error_code = "corrupt_spreadsheet"
+                warning_msg = f"Excel dosyası okunamadı veya güvenlik sınırlarını aşıyor: {e_xls}"
+        elif any(filename_lower.endswith(ext) for ext in (".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif", ".webp")):
+            img_res = cls._extract_image_ocr(file_bytes, filename_lower, ocr_backend=ocr_backend)
+            extracted_text = img_res["text"]
+            tables_found.extend(img_res["tables"])
+            error_code = img_res.get("error_code")
+            warning_msg = img_res.get("warning_message")
+            diag.update(img_res.get("diag", {}))
 
-        # 1b. Document Type Pre-flight Classification
-        doc_class = cls.classify_document_type(extracted_text, filename)
-        if not doc_class["is_itp"]:
-            detected_metadata = cls.detect_itp_metadata(extracted_text, [], filename)
-            detected_metadata["document_type"] = doc_class["document_type"]
-            detected_metadata["is_itp"] = False
-            return {
-                "status": "warning",
-                "is_fallback": False,
-                "warning_message": doc_class["warning_message"],
-                "document_type": doc_class["document_type"],
-                "filename": filename,
-                "engine": "Unlimited-OCR Table & Multi-Column Parser (PyMuPDF 1.23+)",
-                "total_items_found": 0,
-                "raw_text_snippet": extracted_text[:500] if extracted_text else "",
-                "items": [],
-                "detected_metadata": detected_metadata
-            }
+        # Fatal structural/security errors (encrypted PDF, corrupt PDF/image/spreadsheet) fail closed immediately
+        if error_code in ("encrypted_pdf", "corrupt_pdf", "corrupt_image", "corrupt_spreadsheet"):
+            return cls._build_error_result(
+                filename=filename,
+                error_code=error_code,
+                warning_message=warning_msg or "Doküman okunamadı.",
+                diag=diag,
+                start_ts=start_ts,
+                raw_text=extracted_text,
+            )
+
+        # 1b. Document Type Pre-flight Classification (only when readable text exists)
+        if extracted_text.strip():
+            doc_class = cls.classify_document_type(extracted_text, filename)
+            if not doc_class["is_itp"]:
+                detected_metadata = cls.detect_itp_metadata(extracted_text, [], filename)
+                detected_metadata["document_type"] = doc_class["document_type"]
+                detected_metadata["is_itp"] = False
+                diag["elapsed_ms"] = int((time.monotonic() - start_ts) * 1000)
+                return {
+                    "status": "warning",
+                    "is_fallback": False,
+                    "error_code": None,
+                    "needs_human_review": True,
+                    "warning_message": doc_class["warning_message"],
+                    "document_type": doc_class["document_type"],
+                    "filename": filename,
+                    "engine": "Unlimited-OCR Table & Multi-Column Parser (PyMuPDF 1.23+)",
+                    "total_items_found": 0,
+                    "raw_text_snippet": extracted_text[:500],
+                    "items": [],
+                    "detected_metadata": detected_metadata,
+                    "ocr_diagnostics": diag,
+                }
+        else:
+            doc_class = {"document_type": "ITP_DOCUMENT", "is_itp": True, "warning_message": None}
 
         # 2. If Unlimited-OCR remote/local worker endpoint is provided, query it
         if endpoint and not tables_found:
             try:
                 ocr_res = cls._call_unlimited_ocr_api(file_bytes, filename, endpoint)
-                if ocr_res and "items" in ocr_res and ocr_res["items"]:
+                if ocr_res and isinstance(ocr_res.get("items"), list) and ocr_res["items"]:
+                    ocr_res.setdefault("is_fallback", False)
+                    ocr_res.setdefault("error_code", None)
+                    ocr_res.setdefault("needs_human_review", True)
+                    if "detected_metadata" not in ocr_res:
+                        ocr_res["detected_metadata"] = cls.detect_itp_metadata(extracted_text, ocr_res["items"], filename)
+                    diag["backend"] = "remote_ocr_api"
+                    diag["elapsed_ms"] = int((time.monotonic() - start_ts) * 1000)
+                    ocr_res.setdefault("ocr_diagnostics", diag)
                     return ocr_res
             except Exception as e:
-                logger.warning(f"Unlimited-OCR API call failed, falling back to embedded parser: {e}")
+                logger.warning(f"Unlimited-OCR API call failed, continuing local pipeline: {e}")
 
         # 3. Structure extracted text into standardized ITP rows if native tables were not detected
         if not tables_found and extracted_text.strip():
             tables_found = cls._parse_text_into_itp_rows(extracted_text)
 
-        # 4. If nothing could be extracted from a blank/scanned image file, provide reference fallback with explicit warning
+        # 3b. Layer-3 Optional Hybrid LLM Fallback (only when explicitly enabled & local layers weak)
+        mean_c = diag.get("mean_confidence")
+        if (
+            diag.get("backend") != "spreadsheet"
+            and is_llm_fallback_active()
+            and (len(tables_found) < 3 or (mean_c is not None and mean_c < 60.0))
+        ):
+            llm_items, llm_provider = extract_itp_with_llm(
+                file_bytes,
+                filename,
+                system_prompt=cls.SYSTEM_PROMPT,
+                ocr_text=extracted_text,
+            )
+            if llm_items and len(llm_items) >= len(tables_found):
+                tables_found = llm_items
+                diag["llm_used"] = llm_provider
+                error_code = None
+                warning_msg = (
+                    f"Tablo çıkarımı opsiyonel LLM ({llm_provider}) ile desteklendi; "
+                    "onay öncesi lütfen orijinal dokümanla karşılaştırın."
+                )
+
+        # 4. Fail closed (NO silent fake demo fallback) if no items were extracted
         if not tables_found:
-            is_fallback = True
-            if not extracted_text.strip():
-                warning_msg = "⚠️ DİKKAT: Yüklenen PDF taranmış/vektörsüz görsel formatında olduğu için doğrudan dijital tablo çıkarılamadı. Sistem otomatik denetim için taranmış dokümanı işaretlemiştir."
-            else:
-                warning_msg = warning_msg or "⚠️ DİKKAT: Dokümandan doğrudan tablo çıkarılamadı; referans ITP şablonu görüntülenmektedir."
-            tables_found = cls._heuristic_extract_fallback(extracted_text or filename)
+            if not error_code:
+                error_code = "empty_text" if not extracted_text.strip() else "empty_text"
+            if not warning_msg:
+                if error_code == "ocr_unavailable":
+                    warning_msg = "Taranmış doküman için yerel OCR motoru kullanılamıyor. Lütfen OCR ayarlarını kontrol edin veya dijital PDF/Excel yükleyin."
+                elif error_code == "ocr_timeout":
+                    warning_msg = "OCR işlemi zaman aşımına uğradı; lütfen sayfa sayısını azaltın veya daha net bir dosya yükleyin."
+                elif not extracted_text.strip():
+                    warning_msg = "Dokümandan okunabilir metin veya ITP tablosu çıkarılamadı."
+                else:
+                    warning_msg = "Doküman okundu ancak geçerli bir ITP test tablosu bulunamadı."
+            return cls._build_error_result(
+                filename=filename,
+                error_code=error_code,
+                warning_message=warning_msg,
+                diag=diag,
+                start_ts=start_ts,
+                raw_text=extracted_text,
+            )
 
         # 5. Automatically detect Project, Standard, Scope and Pipe Geometry Metadata
-        detected_metadata = cls.detect_itp_metadata(extracted_text, tables_found, filename)
+        detected_metadata = cls.detect_itp_metadata(
+            extracted_text,
+            tables_found,
+            filename,
+            ocr_mean_confidence=diag.get("mean_confidence"),
+        )
         detected_metadata["document_type"] = doc_class["document_type"]
         detected_metadata["is_itp"] = doc_class["is_itp"]
 
-        status = "warning" if (is_fallback or not doc_class["is_itp"]) else "success"
+        used_ocr = diag.get("pages_ocred", 0) > 0 or bool(diag.get("llm_used"))
+        has_low_conf = any(str(it.get("reading_confidence", "HIGH")).upper() != "HIGH" for it in tables_found)
+        needs_review = bool(used_ocr or has_low_conf or diag.get("truncated"))
+        diag["elapsed_ms"] = int((time.monotonic() - start_ts) * 1000)
 
         return {
-            "status": status,
-            "is_fallback": is_fallback,
+            "status": "warning" if warning_msg else "success",
+            "is_fallback": False,
+            "error_code": None,
+            "needs_human_review": needs_review,
             "warning_message": warning_msg,
             "document_type": doc_class["document_type"],
             "filename": filename,
-            "engine": "Unlimited-OCR Table & Multi-Column Parser (PyMuPDF 1.23+)",
+            "engine": cls._format_engine_label(diag),
             "total_items_found": len(tables_found),
             "raw_text_snippet": extracted_text[:500] if extracted_text else "",
             "items": tables_found,
-            "detected_metadata": detected_metadata
+            "detected_metadata": detected_metadata,
+            "ocr_diagnostics": diag,
         }
 
     @classmethod
-    def _extract_pdf_layers(cls, file_bytes: bytes) -> tuple[str, List[Dict[str, Any]]]:
+    def _format_engine_label(cls, diag: Dict[str, Any]) -> str:
+        backend = diag.get("backend", "none")
+        llm = diag.get("llm_used")
+        base = {
+            "digital_pdf": "Digital PDF Table Parser (PyMuPDF)",
+            "spreadsheet": "Direct Spreadsheet Parser (openpyxl/xlrd)",
+            "ocria-nano": "OCRia-nano (LiteParse Local Table OCR)",
+            "vision": "macOS Vision OCR",
+            "windows_ocr": "Windows WinRT OCR",
+            "tesseract": "Tesseract OCR",
+            "pymupdf_text": "PyMuPDF Text Parser",
+        }.get(backend, "Unlimited-OCR Table & Multi-Column Parser (PyMuPDF 1.23+)")
+        if llm:
+            return f"{base} + LLM Fallback ({llm})"
+        return base
+
+    @classmethod
+    def _build_error_result(
+        cls,
+        *,
+        filename: str,
+        error_code: str,
+        warning_message: str,
+        diag: Dict[str, Any],
+        start_ts: float,
+        raw_text: str = "",
+    ) -> Dict[str, Any]:
+        diag["elapsed_ms"] = int((time.monotonic() - start_ts) * 1000)
+        meta = cls.detect_itp_metadata(raw_text, [], filename)
+        meta["document_type"] = "ITP_DOCUMENT"
+        meta["is_itp"] = True
+        return {
+            "status": "error",
+            "is_fallback": False,
+            "error_code": error_code,
+            "needs_human_review": True,
+            "warning_message": warning_message,
+            "document_type": "ITP_DOCUMENT",
+            "filename": filename,
+            "engine": cls._format_engine_label(diag),
+            "total_items_found": 0,
+            "raw_text_snippet": raw_text[:500] if raw_text else "",
+            "items": [],
+            "detected_metadata": meta,
+            "ocr_diagnostics": diag,
+        }
+
+    @classmethod
+    def _extract_image_ocr(
+        cls,
+        file_bytes: bytes,
+        filename_lower: str,
+        ocr_backend: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        diag: Dict[str, Any] = {
+            "backend": "none",
+            "mean_confidence": None,
+            "pages_total": 1,
+            "pages_digital": 0,
+            "pages_ocred": 0,
+        }
+        try:
+            page_res = extract_ocr_from_image(file_bytes, preferred_backend=ocr_backend)
+        except RuntimeError as e_rt:
+            code = str(e_rt)
+            if "timeout" in code.lower():
+                return {
+                    "text": "",
+                    "tables": [],
+                    "error_code": "ocr_timeout",
+                    "warning_message": "Görsel OCR zaman aşımına uğradı.",
+                    "diag": diag,
+                }
+            if "ocr_unavailable" in code.lower():
+                return {
+                    "text": "",
+                    "tables": [],
+                    "error_code": "ocr_unavailable",
+                    "warning_message": "Görsel OCR için yerel OCR motoru bulunamadı.",
+                    "diag": diag,
+                }
+            return {
+                "text": "",
+                "tables": [],
+                "error_code": "corrupt_image",
+                "warning_message": f"Görsel OCR çalıştırılamadı: {e_rt}",
+                "diag": diag,
+            }
+        except Exception as e_img:
+            logger.debug(f"Image validation/OCR failed ({filename_lower}): {e_img}")
+            return {
+                "text": "",
+                "tables": [],
+                "error_code": "corrupt_image",
+                "warning_message": "Yüklenen görsel bozuk, geçersiz veya güvenlik sınırlarını aşıyor.",
+                "diag": diag,
+            }
+
+        items: List[Dict[str, Any]] = []
+        seen_rows: set = set()
+        table_state: Optional[Dict[str, Any]] = None
+        conf_label = "MEDIUM" if page_res.mean_confidence >= 75.0 else "LOW"
+        for raw_df in page_res.tables:
+            parsed, table_state = cls._parse_table_matrix_into_itp(raw_df, table_state)
+            for item in parsed:
+                row_key = (item["test_name"], item["test_frequency"], item["acceptance_criteria"])
+                if row_key not in seen_rows:
+                    seen_rows.add(row_key)
+                    item["reading_confidence"] = conf_label
+                    items.append(item)
+
+        diag["backend"] = page_res.backend
+        diag["mean_confidence"] = round(page_res.mean_confidence, 1) if page_res.mean_confidence >= 0 else None
+        diag["pages_ocred"] = 1
+        return {
+            "text": page_res.text,
+            "tables": items,
+            "error_code": None,
+            "warning_message": page_res.warning or None,
+            "diag": diag,
+        }
+
+    @classmethod
+    def _extract_pdf_layers(cls, file_bytes: bytes, ocr_backend: Optional[str] = None) -> Dict[str, Any]:
         """
-        Extracts structured tables and text layers from digital PDF using PyMuPDF (fitz) find_tables().
-        Ensures strict column isolation without interleaving lines from adjacent columns.
+        Extracts structured tables and text layers per page from PDF using PyMuPDF (fitz) find_tables().
+        Digital pages (>= 40 chars) use native extraction; scanned pages are routed to core.ocr_backends
+        (OCRia-nano / Vision / WinRT / Tesseract) up to MAX_OCR_PAGES and OCR_TOTAL_TIMEOUT_S.
         """
-        text_content = ""
+        text_parts: List[str] = []
         extracted_rows: List[Dict[str, Any]] = []
         seen_rows: set = set()
         table_state: Optional[Dict[str, Any]] = None
+        scanned_page_indices: List[int] = []
+        pages_total = 0
+        pages_digital = 0
+        pages_ocred = 0
+        ocr_confs: List[float] = []
+        truncated = False
+        warning_message: Optional[str] = None
+        error_code: Optional[str] = None
+        backend_used = "digital_pdf"
 
         try:
             import fitz
+
             with fitz.open(stream=file_bytes, filetype="pdf") as doc:
+                if getattr(doc, "is_encrypted", False) or getattr(doc, "needs_pass", False):
+                    return {
+                        "text": "",
+                        "tables": [],
+                        "error_code": "encrypted_pdf",
+                        "warning_message": "Şifre korumalı PDF dosyaları şifre olmadan okunamaz.",
+                        "diag": {"backend": "none", "pages_total": 0, "pages_digital": 0, "pages_ocred": 0},
+                    }
+                pages_total = len(doc)
                 for p_idx, page in enumerate(doc):
-                    if p_idx >= 100:
+                    if p_idx >= MAX_PDF_PAGES:
+                        truncated = True
                         break
-                    text_content += (page.get_text() or "") + "\n"
+                    page_text = page.get_text() or ""
+                    if len(page_text.strip()) >= 40:
+                        pages_digital += 1
+                        text_parts.append(page_text)
+                        try:
+                            tabs = page.find_tables()
+                            if tabs and tabs.tables:
+                                for tab in tabs.tables:
+                                    raw_df = tab.extract()
+                                    if raw_df and len(raw_df) >= 1:
+                                        parsed, table_state = cls._parse_table_matrix_into_itp(raw_df, table_state)
+                                        for item in parsed:
+                                            row_key = (item["test_name"], item["test_frequency"], item["acceptance_criteria"])
+                                            if row_key not in seen_rows:
+                                                seen_rows.add(row_key)
+                                                extracted_rows.append(item)
+                        except Exception as e_tab:
+                            logger.debug(f"fitz find_tables error on page {p_idx + 1}: {e_tab}")
+                    else:
+                        if page_text.strip():
+                            text_parts.append(page_text)
+                        scanned_page_indices.append(p_idx)
 
-                    # Native PyMuPDF table detection (available in PyMuPDF 1.23.0+)
-                    try:
-                        tabs = page.find_tables()
-                        if tabs and tabs.tables:
-                            for tab in tabs.tables:
-                                raw_df = tab.extract()
-                                if raw_df and len(raw_df) >= 1:
-                                    parsed, table_state = cls._parse_table_matrix_into_itp(raw_df, table_state)
-                                    for item in parsed:
-                                        row_key = (item["test_name"], item["test_frequency"], item["acceptance_criteria"])
-                                        if row_key not in seen_rows:
-                                            seen_rows.add(row_key)
-                                            extracted_rows.append(item)
-                    except Exception as e_tab:
-                        logger.debug(f"fitz find_tables error on page: {e_tab}")
-
-                # If digital text extraction returned no text (scanned image PDF), or very few tables extracted,
-                # attempt OCR on rasterized pages
-                if (not text_content.strip() or len(text_content.strip()) < 100) and len(extracted_rows) < 5:
-                    try:
-                        import pytesseract
-                        from PIL import Image
-                        import io
-                        Image.MAX_IMAGE_PIXELS = 25_000_000
-                        for p_idx, page in enumerate(doc):
-                            if p_idx >= 15:
-                                break
-                            rect = page.rect
-                            max_dim = max(rect.width, rect.height, 1.0)
-                            scale = min(200.0 / 72.0, 2500.0 / max_dim)
-                            pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale))
-                            with Image.open(io.BytesIO(pix.tobytes("png")), formats=("PNG",)) as img:
-                                ocr_txt = pytesseract.image_to_string(img, lang="tur+eng", timeout=15)
-                            if ocr_txt:
-                                text_content += ocr_txt + "\n"
-                    except Exception as e_tess:
-                        logger.debug(f"Local pytesseract fallback unavailable: {e_tess}")
+                if scanned_page_indices:
+                    deadline = time.monotonic() + OCR_TOTAL_TIMEOUT_S
+                    if len(scanned_page_indices) > MAX_OCR_PAGES:
+                        truncated = True
+                        scanned_page_indices = scanned_page_indices[:MAX_OCR_PAGES]
+                    ocr_pages, ocr_err = extract_ocr_from_pdf_pages(
+                        doc,
+                        file_bytes,
+                        scanned_page_indices,
+                        preferred_backend=ocr_backend,
+                        deadline_monotonic=deadline,
+                    )
+                    if ocr_err and pages_digital == 0 and not ocr_pages:
+                        error_code = ocr_err
+                    elif ocr_err == "ocr_timeout":
+                        truncated = True
+                        warning_message = "OCR toplam zaman aşımı (60s) doldu; kısmi sonuçlar döndürüldü."
+                    for page_res in ocr_pages:
+                        pages_ocred += 1
+                        if page_res.backend and page_res.backend != "none":
+                            backend_used = page_res.backend
+                        if page_res.mean_confidence >= 0:
+                            ocr_confs.append(page_res.mean_confidence)
+                        if page_res.text:
+                            text_parts.append(page_res.text)
+                        conf_label = "MEDIUM" if page_res.mean_confidence >= 75.0 else "LOW"
+                        for raw_df in page_res.tables:
+                            parsed, table_state = cls._parse_table_matrix_into_itp(raw_df, table_state)
+                            for item in parsed:
+                                row_key = (item["test_name"], item["test_frequency"], item["acceptance_criteria"])
+                                if row_key not in seen_rows:
+                                    seen_rows.add(row_key)
+                                    item["reading_confidence"] = conf_label
+                                    extracted_rows.append(item)
 
         except Exception as e_fitz:
             try:
                 import io
                 import pypdf
+
                 reader = pypdf.PdfReader(io.BytesIO(file_bytes))
-                for page in reader.pages:
-                    text_content += (page.extract_text() or "") + "\n"
+                if getattr(reader, "is_encrypted", False):
+                    return {
+                        "text": "",
+                        "tables": [],
+                        "error_code": "encrypted_pdf",
+                        "warning_message": "Şifre korumalı PDF dosyaları şifre olmadan okunamaz.",
+                        "diag": {"backend": "none", "pages_total": 0, "pages_digital": 0, "pages_ocred": 0},
+                    }
+                pages_total = len(reader.pages)
+                for p_idx, page in enumerate(reader.pages):
+                    if p_idx >= MAX_PDF_PAGES:
+                        truncated = True
+                        break
+                    p_txt = page.extract_text() or ""
+                    if p_txt.strip():
+                        pages_digital += 1
+                        text_parts.append(p_txt)
             except Exception as e_pypdf:
                 logger.debug(f"PDF text extraction exception: {e_fitz} / {e_pypdf}")
+                return {
+                    "text": "",
+                    "tables": [],
+                    "error_code": "corrupt_pdf",
+                    "warning_message": "PDF dosyası bozuk veya okunamıyor.",
+                    "diag": {"backend": "none", "pages_total": 0, "pages_digital": 0, "pages_ocred": 0},
+                }
 
-        return text_content, extracted_rows
+        mean_conf = round(sum(ocr_confs) / len(ocr_confs), 1) if ocr_confs else None
+        return {
+            "text": "\n".join(text_parts),
+            "tables": extracted_rows,
+            "error_code": error_code,
+            "warning_message": warning_message,
+            "diag": {
+                "backend": backend_used if (pages_digital > 0 or pages_ocred > 0) else "none",
+                "mean_confidence": mean_conf,
+                "pages_total": pages_total,
+                "pages_digital": pages_digital,
+                "pages_ocred": pages_ocred,
+                "truncated": truncated,
+            },
+        }
 
     @classmethod
     def _parse_table_matrix_into_itp(
@@ -594,21 +970,40 @@ class UnlimitedOCREngine:
 
     @classmethod
     def _call_unlimited_ocr_api(cls, file_bytes: bytes, filename: str, endpoint: str) -> Dict[str, Any]:
-        """Sends document to Unlimited-OCR inference microservice."""
-        import urllib.request
-        
-        req = urllib.request.Request(
-            endpoint,
-            data=file_bytes,
-            headers={
-                "Content-Type": "application/pdf" if filename.endswith(".pdf") else "image/png",
-                "X-Filename": filename
-            },
-            method="POST"
-        )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            return data
+        """Sends document to an explicitly configured Unlimited-OCR inference microservice with SSRF & schema guards."""
+        parsed_url = urllib.parse.urlparse((endpoint or "").strip())
+        if parsed_url.scheme not in ("http", "https") or not parsed_url.hostname:
+            raise ValueError("Invalid remote OCR URL scheme or host.")
+        if _is_forbidden_remote_host(parsed_url.hostname):
+            raise ValueError("Forbidden remote OCR host address.")
+
+        safe_fn = re.sub(r"[^a-zA-Z0-9._-]", "_", os.path.basename(filename or "doc.pdf"))[:120] or "doc.pdf"
+        content_type = "application/pdf" if safe_fn.lower().endswith(".pdf") else "application/octet-stream"
+
+        with httpx.Client(follow_redirects=False, timeout=30.0) as client:
+            resp = client.post(
+                endpoint,
+                content=file_bytes,
+                headers={"Content-Type": content_type, "X-Filename": safe_fn},
+            )
+            resp.raise_for_status()
+            if len(resp.content) > MAX_REMOTE_OCR_BYTES:
+                raise ValueError("Remote OCR response exceeds 5 MB safety limit.")
+            data = resp.json()
+
+        if not isinstance(data, dict):
+            raise ValueError("Remote OCR response must be a JSON object.")
+        raw_items = data.get("items")
+        if isinstance(raw_items, list):
+            validated = []
+            for row in raw_items[:200]:
+                if isinstance(row, dict):
+                    try:
+                        validated.append(ExtractedITPItem.model_validate(row).model_dump())
+                    except ValidationError:
+                        continue
+            data["items"] = validated
+        return data
 
     @classmethod
     def _heuristic_extract_fallback(cls, context: str) -> List[Dict[str, Any]]:
@@ -747,7 +1142,8 @@ class UnlimitedOCREngine:
         cls,
         extracted_text: str,
         items: List[Dict[str, Any]],
-        filename: str = ""
+        filename: str = "",
+        ocr_mean_confidence: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Automatically detects pipe manufacturing & coating standards, scope discipline,
@@ -965,11 +1361,17 @@ class UnlimitedOCREngine:
         proj_m = re.search(r"proje(?: ismi)?\s*[:\n]\s*([^\n\r]+)", text_lower)
         project_name = proj_m.group(1).strip() if proj_m else ("BOTAŞ Doğal Gaz Boru Hattı Projesi" if has_botas else "Çelik Boru İmalat & Test Projesi")
 
-        confidence = 80
-        if has_botas or has_api5l:
-            confidence += 10
-        if d_mm and t_mm:
-            confidence += 10
+        confidence = 0
+        if (extracted_text or "").strip() or items:
+            confidence = 40
+            if has_botas or has_api5l or has_din30670 or has_iso21809:
+                confidence += 20
+            if scope_variants or any(re.search(p, combined_text) for _, _, patterns in known_diameters for p in patterns):
+                confidence += 20
+            if items:
+                confidence += 20
+            if ocr_mean_confidence is not None and ocr_mean_confidence >= 0:
+                confidence = min(confidence, max(20, int(round(ocr_mean_confidence))))
 
         for v in scope_variants:
             v["diameter_inch"] = _to_inch_str(v["diameter_mm"])

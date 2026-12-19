@@ -23,6 +23,10 @@ echo "======================================================================"
 export KIVY_NO_CONFIG=1
 export KIVY_NO_FILELOG=1
 
+# Stage offline OCRia-nano model bundle (Option B air-gapped packaging)
+echo "🧠 Staging OCRia-nano ONNX model..."
+python3 "$DIR/tools/bundle_ocria_model.py"
+
 # Build .app bundle using PyInstaller without UPX (UPX triggers false antivirus heuristics)
 echo "🔨 Compiling standalone binary..."
 pyinstaller \
@@ -37,6 +41,8 @@ pyinstaller \
     --add-data "$DIR/static:static" \
     --add-data "$DIR/templates:templates" \
     --add-data "$DIR/core:core" \
+    --add-data "$DIR/models/ocria-nano:models/ocria-nano" \
+    --collect-submodules "core" \
     --hidden-import "app" \
     --hidden-import "core" \
     --hidden-import "core.database" \
@@ -57,13 +63,22 @@ pyinstaller \
     --hidden-import "uvicorn.lifespan" \
     --hidden-import "uvicorn.lifespan.on" \
     --hidden-import "fastapi" \
+    --hidden-import "multipart" \
+    --hidden-import "python_multipart" \
     --hidden-import "openpyxl" \
     --hidden-import "jinja2" \
+    --hidden-import "PIL" \
+    --hidden-import "defusedxml" \
+    --hidden-import "xlrd" \
+    --hidden-import "pypdf" \
+    --hidden-import "pytesseract" \
     --hidden-import "core.pdf_exporter" \
     --hidden-import "core.unlimited_ocr_engine" \
     --hidden-import "core.itp_audit_engine" \
     --hidden-import "core.itp_criteria_parser" \
     --hidden-import "core.sawh_engine" \
+    --collect-all liteparse \
+    --collect-all ocrmac \
     --collect-all reportlab \
     --collect-all fitz \
     --collect-all httpx \

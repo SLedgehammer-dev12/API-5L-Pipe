@@ -5,7 +5,8 @@ Adds input validation so malformed requests fail fast with 422 instead of
 crashing with a 500 inside the calculation engines.
 """
 
-from typing import List, Optional
+import re
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -319,5 +320,79 @@ class DeratingCalcRequest(BaseModel):
     hydro_test_pressure_bar: Optional[float] = Field(default=None, gt=0.0)
     pipe_length_m: Optional[float] = Field(default=12.0, gt=0.0)
     actual_measured_thickness_mm: Optional[float] = Field(default=None, gt=0.0)
+
+
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _clean_ocr_text(val: Optional[str], max_len: int = 1000) -> str:
+    cleaned = _CTRL_CHARS_RE.sub(" ", str(val or "")).replace("\n", " ").strip()
+    return cleaned[:max_len]
+
+
+class InspectionPoints(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    mfg: str = "—"
+    tpi: str = "—"
+    client: str = "—"
+
+    @field_validator("mfg", "tpi", "client", mode="before")
+    @classmethod
+    def _clean_point(cls, v):
+        txt = _clean_ocr_text(v, max_len=24).upper()
+        return txt or "—"
+
+
+class ExtractedITPItem(BaseModel):
+    """Validated ITP row returned by OCR/LLM extraction."""
+
+    model_config = ConfigDict(extra="ignore")
+    test_name: str = Field(min_length=1, max_length=300)
+    test_frequency: str = "— (Tablodan Okunamadı)"
+    sampling_location: str = "Boru gövdesi / kaynak dikişi"
+    specimen_type: str = "Standart numune"
+    test_standard: str = "—"
+    acceptance_criteria: str = "— (Tablodan Okunamadı)"
+    clause_reference: str = "—"
+    inspection_points: InspectionPoints = Field(default_factory=InspectionPoints)
+    reading_confidence: Literal["HIGH", "MEDIUM", "LOW"] = "MEDIUM"
+    raw_text: str = ""
+
+    @field_validator("test_name", mode="before")
+    @classmethod
+    def _clean_name(cls, v):
+        return _clean_ocr_text(v, max_len=300)
+
+    @field_validator(
+        "sampling_location",
+        "specimen_type",
+        "test_standard",
+        "clause_reference",
+        "raw_text",
+        mode="before",
+    )
+    @classmethod
+    def _clean_optional_str(cls, v):
+        return _clean_ocr_text(v, max_len=1000)
+
+    @field_validator("test_frequency", "acceptance_criteria", mode="before")
+    @classmethod
+    def _normalize_unread_cell(cls, v):
+        txt = _clean_ocr_text(v, max_len=1000)
+        if not txt or txt in {"-", "—", "--", "N/A", "n/a", "null", "None", "belirtilmemiş", "okunamadı"}:
+            return "— (Tablodan Okunamadı)"
+        return txt
+
+
+class OCRSettingsUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ocr_backend: Optional[Literal["auto", "ocria-nano", "vision", "windows_ocr", "tesseract", "none"]] = None
+    llm_enabled: Optional[bool] = None
+    llm_provider: Optional[Literal["auto", "ollama", "gemini"]] = None
+    ollama_model: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    gemini_model: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    gemini_api_key: Optional[str] = Field(default=None, min_length=4, max_length=256)
+    clear_gemini_api_key: bool = False
+
 
 

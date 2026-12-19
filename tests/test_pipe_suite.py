@@ -1071,15 +1071,17 @@ class TestPipeQAQCSuite(unittest.TestCase):
         self.assertTrue(any("ÖN ISITMA ZORUNLU" in m for m in msgs))
 
     def test_36_upload_validation_and_fallback_warning(self):
-        """Verifies file validation, MIME check, and fallback warning on empty/non-table PDF."""
+        """Verifies file validation, MIME check, and fail-closed error handling on empty/corrupt PDF."""
         from core.unlimited_ocr_engine import UnlimitedOCREngine
 
-        # 1. Non-table blank payload triggers warning and is_fallback: True
+        # 1. Non-table / corrupt blank payload fails closed (no fake demo fallback)
         blank_pdf_bytes = b"%PDF-1.4\n%EOF\n"
         parse_res = UnlimitedOCREngine.parse_pdf_or_image(blank_pdf_bytes, "empty.pdf")
-        self.assertEqual(parse_res['status'], 'warning')
-        self.assertTrue(parse_res['is_fallback'])
-        self.assertIn("DİKKAT", parse_res['warning_message'])
+        self.assertEqual(parse_res["status"], "error")
+        self.assertFalse(parse_res["is_fallback"])
+        self.assertEqual(parse_res["items"], [])
+        self.assertIn(parse_res["error_code"], ("corrupt_pdf", "empty_text", "ocr_unavailable"))
+        self.assertTrue(parse_res["needs_human_review"])
 
         # 2. Upload endpoint rejects invalid extensions
         r_bad_ext = self.client.post(

@@ -31,3 +31,6 @@ dist/
 /Pipe Fittings Flange Calc  2025.07.23.xlsx
 /Pipe Fittings Flange Calc 2026.08.24.xlsx
 /tests/sample_vendor_itp.pdf
+
+# Staged offline OCRia-nano ONNX model bundle (built at package time, never committed)
+/models/

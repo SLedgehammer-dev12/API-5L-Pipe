@@ -1,8 +1,12 @@
+import asyncio
+import hmac
 import json
 import logging
 import os
 import re
+import secrets
 import sys
+import urllib.parse
 from typing import Any, Dict, Optional
 
 from fastapi import Body, FastAPI, File, Form, Request, UploadFile
@@ -15,6 +19,8 @@ from core.database import API_5L_SMYS_TABLE, PIPE_SIZES_TABLE, normalize_design_
 from core.excel_exporter import ExcelExporter
 from core.i18n import TRANSLATIONS, get_text
 from core.itp_audit_engine import ITPAuditEngine
+from core.ocr_backends import ocr_engine_details
+from core.ocr_llm_fallback import get_ocr_runtime_config, llm_status, update_ocr_runtime_config
 from core.pdf_exporter import PDFExporter
 from core.pipe_qaqc_engine import PipeQAQCEngine
 from core.project_manager import ProjectManager
@@ -30,6 +36,7 @@ from core.schemas import (
     ExportBevelRequest,
     ExportStraightnessRequest,
     ExportDeratingRequest,
+    OCRSettingsUpdateRequest,
     PipeInput,
     ReportRequest,
     SawhStripRequest,
@@ -82,6 +89,44 @@ def _fmt_number(v, dec=2):
 
 templates.env.filters['fmt'] = _fmt_number
 
+_APP_CSRF_TOKEN = secrets.token_urlsafe(32)
+_LOCAL_CSRF_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient", "testserver"})
+
+
+def _extract_header_hostname(host_header: str) -> str:
+    raw = (host_header or "").strip().lower()
+    if not raw:
+        return ""
+    if raw.startswith("["):
+        end = raw.find("]")
+        return raw[1:end] if end != -1 else raw
+    return raw.split(":", 1)[0]
+
+
+def _require_local_csrf(request: Request) -> Optional[JSONResponse]:
+    client_host = (request.client.host if request.client else "").lower()
+    if client_host not in _LOCAL_CSRF_HOSTS:
+        return JSONResponse(status_code=403, content={"status": "error", "message": "Yalnızca yerel oturumlar OCR ayarlarını değiştirebilir."})
+
+    host_name = _extract_header_hostname(request.headers.get("host", ""))
+    if host_name not in _LOCAL_CSRF_HOSTS:
+        return JSONResponse(status_code=403, content={"status": "error", "message": "Geçersiz Host başlığı."})
+
+    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch_site and sec_fetch_site not in {"same-origin", "none"}:
+        return JSONResponse(status_code=403, content={"status": "error", "message": "Çapraz site isteği reddedildi."})
+
+    origin = (request.headers.get("origin") or "").strip()
+    if origin:
+        parsed_origin = urllib.parse.urlparse(origin)
+        if (parsed_origin.hostname or "").lower() not in _LOCAL_CSRF_HOSTS:
+            return JSONResponse(status_code=403, content={"status": "error", "message": "Yetkisiz Origin isteği reddedildi."})
+
+    provided = request.headers.get("x-csrf-token", "")
+    if not provided or not hmac.compare_digest(provided, _APP_CSRF_TOKEN):
+        return JSONResponse(status_code=403, content={"status": "error", "message": "Geçersiz veya eksik CSRF doğrulama belirteci."})
+    return None
+
 def _calculate_pipes(pipes) -> list:
     """Runs the QA/QC engine over a list of PipeInput models or dicts with per-pipe error isolation."""
     results = []
@@ -121,6 +166,7 @@ async def index_page(request: Request):
         name="index.html",
         context={
             "app_version": __version__,
+            "csrf_token": _APP_CSRF_TOKEN,
             "translations": TRANSLATIONS,
             "grades": list(API_5L_SMYS_TABLE.keys()),
             "diameters": PIPE_SIZES_TABLE
@@ -999,7 +1045,57 @@ async def generate_html_report(request: Request, data: ReportRequest = Body(...)
     )
 
 MAX_ITP_UPLOAD_SIZE = 25 * 1024 * 1024  # 25 MB max limit (DoS protection)
-ALLOWED_ITP_EXTENSIONS = (".pdf", ".png", ".jpg", ".jpeg")
+ALLOWED_ITP_EXTENSIONS = (".pdf", ".xlsx", ".xls", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp")
+_ITP_OCR_SEMAPHORE = asyncio.Semaphore(1)
+
+
+def _build_ocr_status_payload(*, refresh: bool = False) -> Dict[str, Any]:
+    cfg = get_ocr_runtime_config()
+    details = ocr_engine_details(preferred=cfg["ocr_backend"])
+    llm = llm_status(force_refresh=refresh)
+    return {
+        "status": "success",
+        "ocr": details,
+        "llm": llm,
+        "settings": {
+            "ocr_backend": cfg["ocr_backend"],
+            "llm_enabled": cfg["llm_enabled"],
+            "llm_provider": cfg["llm_provider"],
+            "ollama_model": cfg["ollama_model"],
+            "gemini_model": cfg["gemini_model"],
+        },
+    }
+
+
+@app.get("/api/ocr/status")
+async def get_ocr_status(refresh: bool = False):
+    """Returns active local OCR backend capabilities and non-secret LLM runtime settings."""
+    payload = await run_in_threadpool(_build_ocr_status_payload, refresh=refresh)
+    return JSONResponse(content=payload)
+
+
+@app.patch("/api/ocr/settings")
+async def update_ocr_settings(
+    request: Request,
+    payload: OCRSettingsUpdateRequest = Body(...),
+):
+    """Updates runtime OCR/LLM configuration and isolates API secrets locally."""
+    csrf_err = _require_local_csrf(request)
+    if csrf_err is not None:
+        return csrf_err
+
+    cfg = await run_in_threadpool(
+        update_ocr_runtime_config,
+        ocr_backend=payload.ocr_backend,
+        llm_enabled=payload.llm_enabled,
+        llm_provider=payload.llm_provider,
+        ollama_model=payload.ollama_model,
+        gemini_model=payload.gemini_model,
+        gemini_api_key=payload.gemini_api_key,
+        clear_gemini_api_key=payload.clear_gemini_api_key,
+    )
+    status_payload = await run_in_threadpool(_build_ocr_status_payload, refresh=bool(cfg["llm_enabled"]))
+    return JSONResponse(content=status_payload)
 
 
 def _safe_filename_part(val: Any, default: str, max_len: int = 24) -> str:
@@ -1034,7 +1130,7 @@ async def upload_and_audit_itp(
         "standard_type": "API",
     }
 
-    if use_demo or file is None:
+    if use_demo:
         demo_config = {**default_pipe_config, **pipe_config}
         extracted = UnlimitedOCREngine._heuristic_extract_fallback("demo")
         demo_meta = UnlimitedOCREngine.detect_itp_metadata("", extracted, "Demo_BOTAŞ_ITP.pdf")
@@ -1042,19 +1138,37 @@ async def upload_and_audit_itp(
         return JSONResponse(content={
             "status": "success",
             "is_fallback": False,
+            "error_code": None,
+            "needs_human_review": False,
             "source": "Demo ITP Sample Data",
+            "engine": "Demo ITP Baseline",
             "extracted_items": extracted,
             "detected_metadata": demo_meta,
             "effective_config": demo_config,
-            "audit_result": audit_res
+            "audit_result": audit_res,
+            "ocr_diagnostics": {"backend": "demo", "mean_confidence": 100.0, "pages_total": 1, "pages_digital": 1, "pages_ocred": 0, "llm_used": None, "elapsed_ms": 0, "truncated": False},
         })
+
+    if file is None:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "status": "error",
+                "error_code": "empty_file",
+                "message": "Lütfen bir ITP dosyası yükleyin.",
+                "is_fallback": False,
+                "needs_human_review": True,
+                "extracted_items": [],
+                "audit_result": None,
+            },
+        )
 
     filename = os.path.basename(file.filename or "itp_doc.pdf")
     fn_lower = filename.lower()
     if not any(fn_lower.endswith(ext) for ext in ALLOWED_ITP_EXTENSIONS):
         return JSONResponse(
             status_code=400,
-            content={"status": "error", "message": "Geçersiz dosya formatı. Yalnızca PDF veya görsel (.png, .jpg) yükleyebilirsiniz."}
+            content={"status": "error", "message": "Geçersiz dosya formatı. Yalnızca PDF, Excel (.xlsx/.xls) veya görsel (.png, .jpg, .tiff, .bmp, .webp) yükleyebilirsiniz."}
         )
 
     chunks = []
@@ -1077,24 +1191,33 @@ async def upload_and_audit_itp(
 
     valid_magic = (
         (fn_lower.endswith(".pdf") and b"%PDF-" in content_bytes[:16])
+        or (fn_lower.endswith(".xlsx") and content_bytes.startswith(b"PK\x03\x04"))
+        or (fn_lower.endswith(".xls") and content_bytes.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"))
         or (fn_lower.endswith(".png") and content_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
         or (fn_lower.endswith((".jpg", ".jpeg")) and content_bytes.startswith(b"\xff\xd8\xff"))
+        or (fn_lower.endswith((".tif", ".tiff")) and (content_bytes.startswith(b"II*\x00") or content_bytes.startswith(b"MM\x00*")))
+        or (fn_lower.endswith(".bmp") and content_bytes.startswith(b"BM"))
+        or (fn_lower.endswith(".webp") and len(content_bytes) >= 12 and content_bytes[:4] == b"RIFF" and content_bytes[8:12] == b"WEBP")
     )
     if not valid_magic:
         return JSONResponse(
             status_code=400,
-            content={"status": "error", "message": "Dosya içeriği uzantısıyla uyuşmuyor (geçersiz PDF veya görsel imzası)."}
+            content={"status": "error", "message": "Dosya içeriği uzantısıyla uyuşmuyor (geçersiz PDF, Excel veya görsel imzası)."}
         )
 
-    parse_result = await run_in_threadpool(UnlimitedOCREngine.parse_pdf_or_image, content_bytes, filename)
+    async with _ITP_OCR_SEMAPHORE:
+        parse_result = await run_in_threadpool(UnlimitedOCREngine.parse_pdf_or_image, content_bytes, filename)
     del content_bytes
     extracted_items = parse_result.get("items", [])
     detected_meta = parse_result.get("detected_metadata", {})
+    ocr_diag = parse_result.get("ocr_diagnostics", {})
 
     if not detected_meta.get("is_itp", True):
         return JSONResponse(content={
             "status": "warning",
             "is_fallback": False,
+            "error_code": None,
+            "needs_human_review": True,
             "warning_message": parse_result.get("warning_message"),
             "document_type": parse_result.get("document_type"),
             "source": filename,
@@ -1102,6 +1225,7 @@ async def upload_and_audit_itp(
             "extracted_items": [],
             "detected_metadata": detected_meta,
             "effective_config": pipe_config,
+            "ocr_diagnostics": ocr_diag,
             "audit_result": {
                 "pipe_summary": {},
                 "kpi": {
@@ -1118,6 +1242,27 @@ async def upload_and_audit_itp(
                 "findings": [],
                 "audit_rows": [],
             },
+            "variant_audits": [],
+            "scope_variants": [],
+        })
+
+    if parse_result.get("status") == "error" or not extracted_items:
+        err_msg = parse_result.get("warning_message") or "Dokümandan geçerli bir ITP test tablosu çıkarılamadı."
+        return JSONResponse(content={
+            "status": "error",
+            "is_fallback": False,
+            "error_code": parse_result.get("error_code") or "empty_text",
+            "needs_human_review": True,
+            "message": err_msg,
+            "warning_message": err_msg,
+            "document_type": parse_result.get("document_type", "ITP_DOCUMENT"),
+            "source": filename,
+            "engine": parse_result.get("engine", "Unlimited-OCR"),
+            "extracted_items": [],
+            "detected_metadata": detected_meta,
+            "effective_config": pipe_config,
+            "ocr_diagnostics": ocr_diag,
+            "audit_result": None,
             "variant_audits": [],
             "scope_variants": [],
         })
@@ -1166,7 +1311,9 @@ async def upload_and_audit_itp(
 
     return JSONResponse(content={
         "status": parse_result.get("status", "success"),
-        "is_fallback": parse_result.get("is_fallback", False),
+        "is_fallback": False,
+        "error_code": parse_result.get("error_code"),
+        "needs_human_review": parse_result.get("needs_human_review", False),
         "warning_message": parse_result.get("warning_message"),
         "source": filename,
         "engine": parse_result.get("engine", "Unlimited-OCR"),
@@ -1175,7 +1322,8 @@ async def upload_and_audit_itp(
         "effective_config": effective_config,
         "audit_result": audit_res,
         "variant_audits": variant_audits,
-        "scope_variants": scope_variants
+        "scope_variants": scope_variants,
+        "ocr_diagnostics": ocr_diag,
     })
 
 @app.post("/api/itp/audit-manual")
