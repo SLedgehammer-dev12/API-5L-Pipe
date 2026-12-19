@@ -180,6 +180,14 @@ class ExportDeratingRequest(BaseModel):
     lang: str = "tr"
 
 
+class ExportCoatingRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    project_info: dict = Field(default_factory=dict)
+    coating_data: dict = Field(default_factory=dict)
+    pipe_info: Optional[dict] = Field(default_factory=dict)
+    lang: str = "tr"
+
+
 class ReportRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
     project_info: dict = Field(default_factory=dict)
@@ -320,6 +328,30 @@ class DeratingCalcRequest(BaseModel):
     hydro_test_pressure_bar: Optional[float] = Field(default=None, gt=0.0)
     pipe_length_m: Optional[float] = Field(default=12.0, gt=0.0)
     actual_measured_thickness_mm: Optional[float] = Field(default=None, gt=0.0)
+
+
+class CoatingCalcRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    diameter_mm: Optional[float] = Field(default=None, gt=0.0)
+    diameter_inch: Optional[str] = None
+    wall_thickness_mm: Optional[float] = Field(default=14.30, gt=0.0)
+    pipe_length_m: Optional[float] = Field(default=12.0, gt=0.0)
+    material_grade: Optional[str] = "X65"
+    manufacturing_process: Optional[str] = "SAWH"
+    coating_standard: Optional[str] = "BOTAS_5410"
+    target_total_thickness_mm: Optional[float] = Field(default=None, gt=0.0)
+    target_fbe_um: Optional[float] = Field(default=None, ge=0.0)
+    target_adhesive_um: Optional[float] = Field(default=None, ge=0.0)
+    cutback_mm: Optional[float] = Field(default=None, ge=0.0)
+    actual_total_thickness_mm: Optional[float] = Field(default=None, gt=0.0)
+    actual_weld_thickness_mm: Optional[float] = Field(default=None, gt=0.0)
+    actual_fbe_um: Optional[float] = Field(default=None, ge=0.0)
+    actual_adhesive_um: Optional[float] = Field(default=None, ge=0.0)
+    actual_cutback_mm: Optional[float] = Field(default=None, ge=0.0)
+    actual_holiday_kv: Optional[float] = Field(default=None, ge=0.0)
+    actual_holiday_defects: Optional[int] = Field(default=None, ge=0)
+    actual_peel_23c_n_cm: Optional[float] = Field(default=None, ge=0.0)
+    actual_rz_um: Optional[float] = Field(default=None, ge=0.0)
 
 
 _CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")

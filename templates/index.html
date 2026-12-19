@@ -1134,6 +1134,153 @@
                     </div>
                 </div>
             </div>
+
+            <!-- 3LPE / HDPE EXTERNAL COATING ENGINEERING, CONSUMPTION & QC CARD -->
+            <div id="coating-card" class="mt-6 bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+                <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 mb-4">
+                    <div class="flex items-center gap-2">
+                        <span class="p-1.5 bg-emerald-50 text-emerald-700 rounded-lg text-base">🛡️</span>
+                        <div>
+                            <h3 class="text-sm font-bold text-slate-800" data-i18n="coating_title">3LPE / HDPE Dış Kaplama Mühendislik, Sarfiyat &amp; Kalite Kontrol</h3>
+                            <p class="text-xs text-slate-500" data-i18n="coating_sub">BOTAŞ 5410 R1, DIN 30670 &amp; ISO 21809-1 — Çapa Göre Kalınlık, FBE/Adhesive/HDPE Sarfiyatı, Cutback &amp; Holiday Testi</p>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <button type="button" onclick="openCoatingSpecimenModal('3d')" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-all">
+                            <span>🧊</span> <span data-i18n="coating_btn_3d">3LPE 3D Model</span>
+                        </button>
+                        <button type="button" onclick="openCoatingSpecimenModal('2d')" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold border border-slate-300 flex items-center gap-1.5 transition-all">
+                            <span>📐</span> <span data-i18n="coating_btn_2d">2D Çizim</span>
+                        </button>
+                        <button type="button" id="btn-export-coating-excel" onclick="exportCoatingExcel()" class="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg text-xs font-semibold border border-emerald-200 flex items-center gap-1.5 transition-all disabled:opacity-50">
+                            <span>📊</span> <span data-i18n="coating_btn_excel">Kaplama Excel Föyü</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                    <!-- Left: KPI, Standard/Design Inputs, Consumption Summary & QC Verification -->
+                    <div class="lg:col-span-6 space-y-4">
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                            <div class="bg-slate-50 p-2.5 rounded-lg border border-slate-100 text-center">
+                                <span class="text-slate-400 block text-[10px] uppercase font-bold tracking-wider">Min 3LPE</span>
+                                <span id="coat-kpi-min-thk" class="text-sm font-black text-emerald-700 font-mono">—</span>
+                                <span class="text-[9px] text-slate-500 block">Gövde / Kaynak</span>
+                            </div>
+                            <div class="bg-slate-50 p-2.5 rounded-lg border border-slate-100 text-center">
+                                <span class="text-slate-400 block text-[10px] uppercase font-bold tracking-wider">Kaplamalı OD</span>
+                                <span id="coat-kpi-coated-od" class="text-sm font-black text-blue-700 font-mono">—</span>
+                                <span class="text-[9px] text-slate-500 block">Dış Çap (mm)</span>
+                            </div>
+                            <div class="bg-slate-50 p-2.5 rounded-lg border border-slate-100 text-center">
+                                <span class="text-slate-400 block text-[10px] uppercase font-bold tracking-wider">Kaplama Ağırlığı</span>
+                                <span id="coat-kpi-weight" class="text-sm font-black text-indigo-700 font-mono">—</span>
+                                <span class="text-[9px] text-slate-500 block">kg / Boru</span>
+                            </div>
+                            <div class="bg-slate-50 p-2.5 rounded-lg border border-slate-100 text-center">
+                                <span class="text-slate-400 block text-[10px] uppercase font-bold tracking-wider">Holiday Test</span>
+                                <span id="coat-kpi-holiday" class="text-sm font-black text-amber-700 font-mono">—</span>
+                                <span class="text-[9px] text-slate-500 block">%100 Tarama</span>
+                            </div>
+                        </div>
+
+                        <!-- Design & Standard Inputs -->
+                        <div class="bg-slate-50 p-3 rounded-lg border border-slate-200 space-y-2.5 text-[11px]">
+                            <div class="flex items-center justify-between gap-2">
+                                <label for="coat-std" class="font-bold text-slate-700 shrink-0">Kaplama Standardı:</label>
+                                <select id="coat-std" onchange="calculateCoatingFromInputs()" class="flex-1 px-2 py-1 border border-slate-300 rounded font-bold text-slate-800 bg-white text-xs">
+                                    <option value="BOTAS_5410">BOTAŞ 5410 R1 (Tip S-v Güçlendirilmiş HDPE)</option>
+                                    <option value="DIN_30670_SV">DIN 30670 S-v / N-v (Güçlendirilmiş)</option>
+                                    <option value="DIN_30670_NN">DIN 30670 N-n / S-n (Standart)</option>
+                                    <option value="ISO_21809_1_B3">ISO 21809-1 Class B3 (Güçlendirilmiş)</option>
+                                    <option value="ISO_21809_1_B2">ISO 21809-1 Class B2 (Standart)</option>
+                                </select>
+                            </div>
+                            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                <div>
+                                    <label for="coat-in-target-thk" class="text-slate-500 block text-[10px]">Hedef 3LPE (mm):</label>
+                                    <input id="coat-in-target-thk" type="number" step="0.1" placeholder="Otomatik" oninput="calculateCoatingFromInputs()" class="w-full px-2 py-1 border border-slate-300 rounded font-bold text-slate-800 text-xs bg-white">
+                                </div>
+                                <div>
+                                    <label for="coat-in-fbe" class="text-slate-500 block text-[10px]">FBE Astar (µm):</label>
+                                    <input id="coat-in-fbe" type="number" step="10" placeholder="120" oninput="calculateCoatingFromInputs()" class="w-full px-2 py-1 border border-slate-300 rounded font-bold text-slate-800 text-xs bg-white">
+                                </div>
+                                <div>
+                                    <label for="coat-in-adh" class="text-slate-500 block text-[10px]">Yapıştırıcı (µm):</label>
+                                    <input id="coat-in-adh" type="number" step="10" placeholder="120" oninput="calculateCoatingFromInputs()" class="w-full px-2 py-1 border border-slate-300 rounded font-bold text-slate-800 text-xs bg-white">
+                                </div>
+                                <div>
+                                    <label for="coat-in-cutback" class="text-slate-500 block text-[10px]">Cutback (mm):</label>
+                                    <input id="coat-in-cutback" type="number" step="5" placeholder="90" oninput="calculateCoatingFromInputs()" class="w-full px-2 py-1 border border-slate-300 rounded font-bold text-slate-800 text-xs bg-white">
+                                </div>
+                            </div>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 pt-2 border-t border-slate-200 text-xs">
+                                <div>
+                                    <span class="text-slate-400 block text-[10px]">Katman Dağılımı &amp; Yüzey Alanı:</span>
+                                    <span id="coat-param-layers" class="font-bold text-slate-800 text-[11px]">—</span>
+                                </div>
+                                <div>
+                                    <span class="text-slate-400 block text-[10px]">Malzeme Sarfiyatı (Boru / 1 km):</span>
+                                    <span id="coat-param-consumption" class="font-bold text-emerald-800 text-[11px]">—</span>
+                                </div>
+                                <div>
+                                    <span class="text-slate-400 block text-[10px]">Toplam Kaplamalı Boru Ağırlığı:</span>
+                                    <span id="coat-param-total-weight" class="font-bold text-indigo-800 text-[11px]">—</span>
+                                </div>
+                                <div>
+                                    <span class="text-slate-400 block text-[10px]">Darbe, Soyulma &amp; Tamir Limitleri:</span>
+                                    <span id="coat-param-impact" class="font-bold text-slate-700 text-[11px]">—</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Factory QC PASS/FAIL Inputs -->
+                        <div class="bg-white p-3 rounded-lg border border-slate-200 shadow-2xs space-y-2">
+                            <div class="flex items-center justify-between">
+                                <span class="text-xs font-bold text-slate-700">🔬 Fabrika 3LPE Kaplama Kalite Kontrol Ölçümleri</span>
+                                <span id="coat-verdict-badge" class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">✓ UYGUN (PASS)</span>
+                            </div>
+                            <div class="grid grid-cols-3 sm:grid-cols-6 gap-2 text-[11px]">
+                                <div>
+                                    <label for="coat-act-total" class="text-slate-400 block text-[10px]">Gövde (mm):</label>
+                                    <input id="coat-act-total" type="number" step="0.05" value="3.80" oninput="calculateCoatingFromInputs()" class="w-full px-1.5 py-1 border border-slate-300 rounded font-bold text-slate-800 text-xs">
+                                </div>
+                                <div>
+                                    <label for="coat-act-weld" class="text-slate-400 block text-[10px]">Kaynak (mm):</label>
+                                    <input id="coat-act-weld" type="number" step="0.05" value="3.45" oninput="calculateCoatingFromInputs()" class="w-full px-1.5 py-1 border border-slate-300 rounded font-bold text-slate-800 text-xs">
+                                </div>
+                                <div>
+                                    <label for="coat-act-fbe" class="text-slate-400 block text-[10px]">FBE (µm):</label>
+                                    <input id="coat-act-fbe" type="number" step="5" value="140" oninput="calculateCoatingFromInputs()" class="w-full px-1.5 py-1 border border-slate-300 rounded font-bold text-slate-800 text-xs">
+                                </div>
+                                <div>
+                                    <label for="coat-act-cutback" class="text-slate-400 block text-[10px]">Cutback (mm):</label>
+                                    <input id="coat-act-cutback" type="number" step="1" value="90" oninput="calculateCoatingFromInputs()" class="w-full px-1.5 py-1 border border-slate-300 rounded font-bold text-slate-800 text-xs">
+                                </div>
+                                <div>
+                                    <label for="coat-act-peel" class="text-slate-400 block text-[10px]">Soyulma (N/cm):</label>
+                                    <input id="coat-act-peel" type="number" step="5" value="180" oninput="calculateCoatingFromInputs()" class="w-full px-1.5 py-1 border border-slate-300 rounded font-bold text-slate-800 text-xs">
+                                </div>
+                                <div>
+                                    <label for="coat-act-rz" class="text-slate-400 block text-[10px]">Rz (µm):</label>
+                                    <input id="coat-act-rz" type="number" step="1" value="75" oninput="calculateCoatingFromInputs()" class="w-full px-1.5 py-1 border border-slate-300 rounded font-bold text-slate-800 text-xs">
+                                </div>
+                            </div>
+                            <div id="coat-input-msg" class="text-[10px] text-emerald-700 font-medium">✓ Ölçülen 3LPE kaplama değerleri seçili standart limitlerini karşılıyor.</div>
+                        </div>
+                    </div>
+
+                    <!-- Right: Dynamic 2D SVG Coating Preview -->
+                    <div class="lg:col-span-6 flex flex-col justify-between">
+                        <div class="border border-slate-200 rounded-xl overflow-hidden shadow-inner bg-slate-950 p-2 flex items-center justify-center min-h-[360px]" id="coating-2d-preview-container">
+                            <!-- Populated with 3LPE Coating dynamic SVG -->
+                        </div>
+                        <div class="mt-2 text-center">
+                            <span class="text-[11px] text-slate-500">💡 3 katmanlı FBE + Yapıştırıcı + HDPE kesitini ve boru ucu cutback pahını etkileşimli incelemek için <strong>"3LPE 3D Model"</strong> butonuna tıklayınız.</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
         </div>
 
         <!-- TAB 3: VERIFICATION (PASS/FAIL ANALYSIS) -->
@@ -2433,6 +2580,9 @@
                     if (typeof sawlSimulatorInstance !== 'undefined' && sawlSimulatorInstance) {
                         sawlSimulatorInstance.resume();
                         sawlSimulatorInstance.resize();
+                    }
+                    if (typeof renderCoatingCard === 'function' && document.getElementById('coat-kpi-min-thk')?.innerText === '—') {
+                        renderCoatingCard((typeof calculatedPipes !== 'undefined' && calculatedPipes[selectedPipeIndex]) || {});
                     }
                 }, 100);
             } else {

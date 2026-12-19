@@ -3990,6 +3990,130 @@ class ExcelExporter:
         output.seek(0)
         return output
 
+    @classmethod
+    def export_coating_report(
+        cls,
+        project_info: Dict[str, Any],
+        coating_data: Dict[str, Any],
+        pipe_info: Optional[Dict[str, Any]] = None,
+        lang: str = "tr",
+    ) -> io.BytesIO:
+        """Export 3LPE / HDPE external pipe coating engineering, consumption & QC report to Excel."""
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "3LPE HDPE Kaplama Raporu"
+        ws.views.sheetView[0].showGridLines = True
+
+        st = base_styles()
+        p_info = project_info or {}
+        p_extra = pipe_info or {}
+        c = coating_data or {}
+
+        fill_navy = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
+        fill_emerald = PatternFill(start_color="047857", end_color="047857", fill_type="solid")
+        font_hdr_lg = Font(name="Arial", size=13, bold=True, color="FFFFFF")
+        font_sub = Font(name="Arial", size=9, italic=True, color="CBD5E1")
+        font_sec_white = Font(name="Arial", size=10, bold=True, color="FFFFFF")
+
+        ws.merge_cells("A1:E1")
+        ws.row_dimensions[1].height = 26
+        styled_cell(
+            ws, 1, 1,
+            "3LPE / HDPE DIŞ KAPLAMA MÜHENDİSLİK, SARFİYAT & KALİTE KONTROL RAPORU",
+            font=font_hdr_lg, fill=fill_navy, alignment=st["align_center"],
+        )
+        ws.merge_cells("A2:E2")
+        ws.row_dimensions[2].height = 18
+        styled_cell(
+            ws, 2, 1,
+            _safe_excel_text(f"{c.get('standard_label', 'BOTAŞ 5410 R1 / DIN 30670 / ISO 21809-1')} — {c.get('clause_ref', '')}"),
+            font=font_sub, fill=fill_navy, alignment=st["align_center"],
+        )
+
+        row_idx = 4
+
+        def _section(title: str) -> None:
+            nonlocal row_idx
+            ws.merge_cells(f"A{row_idx}:E{row_idx}")
+            ws.row_dimensions[row_idx].height = 21
+            styled_cell(ws, row_idx, 1, title, font=font_sec_white, fill=fill_emerald, alignment=st["align_left"])
+            row_idx += 1
+
+        def _kv_row(label: str, val: Any, unit: str = "", ref: str = "", zebra: bool = False) -> None:
+            nonlocal row_idx
+            fill = st["fill_zebra"] if zebra else None
+            ws.row_dimensions[row_idx].height = 19
+            styled_cell(ws, row_idx, 1, _safe_excel_text(label), font=st["font_bold"], fill=fill, alignment=st["align_left"], border=st["border_all"])
+            ws.merge_cells(f"B{row_idx}:C{row_idx}")
+            styled_cell(ws, row_idx, 2, _safe_excel_text(val), font=st["font_mono_bold"], fill=fill, alignment=st["align_center"], border=st["border_all"])
+            styled_cell(ws, row_idx, 3, None, border=st["border_all"])
+            styled_cell(ws, row_idx, 4, _safe_excel_text(unit), font=st["font_regular"], fill=fill, alignment=st["align_center"], border=st["border_all"])
+            styled_cell(ws, row_idx, 5, _safe_excel_text(ref), font=st["font_info"], fill=fill, alignment=st["align_left"], border=st["border_all"])
+            row_idx += 1
+
+        _section("1. PROJE VE BORU GENEL BİLGİLERİ")
+        _kv_row("Proje Adı / No", f"{p_info.get('project_name', '—')} ({p_info.get('project_no', '—')})", "", "Proje Dosyası", False)
+        _kv_row("Boru Çapı & Et Kalınlığı", f"{p_extra.get('diameter_inch', '')} ({c.get('diameter_mm', '—')} mm) × {c.get('wall_thickness_mm', '—')} mm", "mm", f"Boy: {c.get('pipe_length_m', 12.0)} m", True)
+        _kv_row("Malzeme Kalitesi & Proses", f"{c.get('material_grade', 'X65')} / {c.get('manufacturing_process', 'SAWH')}", "", _safe_excel_text(c.get('standard_label', '')), False)
+        row_idx += 1
+
+        _section("2. STANDART KAPLAMA GEREKSİNİMLERİ & KATMAN GEOMETRİSİ")
+        _kv_row("Standart Min. Toplam Kalınlık", f"{c.get('min_total_mm', '—')}", "mm", f"Kaynak Kepi Min (-%10): {c.get('min_weld_crown_mm', '—')} mm", False)
+        _kv_row("Tasarım Toplam 3LPE Kalınlığı", f"{c.get('design_total_mm', '—')}", "mm", f"FBE {c.get('design_fbe_um', '—')} µm + Adh {c.get('design_adhesive_um', '—')} µm + HDPE {c.get('design_hdpe_mm', '—')} mm", True)
+        _kv_row("Kaplamalı Dış Çap (Coated OD)", f"{c.get('coated_od_mm', '—')}", "mm", f"Çıplak Dış Çap: {c.get('diameter_mm', '—')} mm", False)
+        _kv_row("Uç Cutback & Pah Açısı", f"{c.get('cutback_mm', '—')} mm (Kabul: {c.get('cutback_min_mm', '—')}–{c.get('cutback_max_mm', '—')} mm)", "mm", f"Pah Açısı: {c.get('pe_bevel_deg_range', '20° - 30°')} | Kaplamalı Boy: {c.get('coated_length_m', '—')} m", True)
+        row_idx += 1
+
+        _section("3. HOLIDAY GERİLİMİ, DARBE ENERJİSİ & TAMİR SINIRLARI")
+        _kv_row("Yüksek Gerilim Holiday Testi", f"{c.get('required_holiday_kv', 25.0)} kV (0 Kıvılcım)", "kV", "Her boruda %100 tam yüzey taraması", False)
+        _kv_row("Min. Darbe Direnci & Toplam Enerji", f"≥ {c.get('min_impact_j_per_mm', 5.0)} J/mm → {c.get('required_impact_energy_j', '—')} J", "J", f"Soyulma 23°C ≥ {c.get('min_peel_23c_n_cm', 150)} N/cm | 50°C ≥ {c.get('min_peel_50c_n_cm', 15)} N/cm", True)
+        _kv_row("İndentasyon & Katodik Soyulma (CD)", f"23°C ≤ {c.get('max_indent_23c_mm', 0.20)} mm / 50°C ≤ {c.get('max_indent_50c_mm', 0.30)} mm", "mm", f"CD Test ≤ {c.get('max_cd_radius_mm', 7.0)} mm | Kumlama Rz: {c.get('min_rz_um', 60)}–{c.get('max_rz_um', 100)} µm", False)
+        _kv_row("Tamir Sınırları", f"Max {c.get('max_repairs_per_pipe', 3)} tamir/boru | Tek ≤ {c.get('max_single_repair_cm2', 25)} cm²", "cm²", f"Toplam ≤ {c.get('max_total_repair_cm2', 200)} cm² | Bindirme ≥ {c.get('min_patch_overlap_mm', 50)} mm", True)
+        row_idx += 1
+
+        _section("4. KAPLAMA MALZEME SARFİYATI & KAPLAMALI BORU AĞIRLIĞI")
+        _kv_row("FBE Astar (ρ = 1450 kg/m³)", f"{c.get('fbe_kg_per_pipe', '—')} kg/boru", f"{c.get('fbe_kg_per_m', '—')} kg/m", f"1 km Hat İçin: {c.get('fbe_kg_per_km', '—')} kg/km", False)
+        _kv_row("Yapıştırıcı / Adhesive (ρ = 930 kg/m³)", f"{c.get('adhesive_kg_per_pipe', '—')} kg/boru", f"{c.get('adhesive_kg_per_m', '—')} kg/m", f"1 km Hat İçin: {c.get('adhesive_kg_per_km', '—')} kg/km", True)
+        _kv_row("HDPE Dış Kılıf (ρ = 950 kg/m³)", f"{c.get('hdpe_kg_per_pipe', '—')} kg/boru", f"{c.get('hdpe_kg_per_m', '—')} kg/m", f"1 km Hat İçin: {c.get('hdpe_kg_per_km', '—')} kg/km", False)
+        _kv_row("Toplam Kaplama & Kaplamalı Boru Ağırlığı", f"{c.get('total_coating_kg_per_pipe', '—')} kg kaplama → {c.get('total_coated_pipe_weight_kg', '—')} kg toplam", f"{c.get('coated_surface_area_m2', '—')} m²/boru", f"1 km Kaplama: {c.get('total_coating_kg_per_km', '—')} kg/km (+%{c.get('coating_weight_pct', '—')} ağırlık artışı)", True)
+        row_idx += 1
+
+        _section("5. FABRİKA KALİTE KONTROL DOĞRULAMA SONUÇLARI (PASS / FAIL)")
+        ws.row_dimensions[row_idx].height = 20
+        for col_i, title in enumerate(("Kontrol Parametresi", "Ölçülen Değer", "Kabul Limiti", "Birim / Not", "Durum (PASS/FAIL)"), 1):
+            styled_cell(ws, row_idx, col_i, title, font=st["font_header"], fill=st["fill_header"], alignment=st["align_center"], border=st["border_all"])
+        row_idx += 1
+
+        checks = c.get("checks") or []
+        if not checks:
+            _kv_row("Doğrulama Durumu", "Ölçüm değeri girilmedi (Tasarım Modu)", "", _safe_excel_text(c.get("verdict", "PASS")), False)
+        else:
+            for chk in checks:
+                is_pass = chk.get("status") == "PASS"
+                ws.row_dimensions[row_idx].height = 19
+                styled_cell(ws, row_idx, 1, _safe_excel_text(chk.get("parameter", "")), font=st["font_bold"], alignment=st["align_left"], border=st["border_all"])
+                styled_cell(ws, row_idx, 2, _safe_excel_text(chk.get("actual", "")), font=st["font_mono_bold"], alignment=st["align_center"], border=st["border_all"])
+                styled_cell(ws, row_idx, 3, _safe_excel_text(chk.get("limit", "")), font=st["font_regular"], alignment=st["align_center"], border=st["border_all"])
+                styled_cell(ws, row_idx, 4, _safe_excel_text(c.get("coating_standard", "")), font=st["font_info"], alignment=st["align_center"], border=st["border_all"])
+                styled_cell(
+                    ws, row_idx, 5,
+                    "✓ UYGUN (PASS)" if is_pass else "✗ RED (FAIL)",
+                    font=st["font_badge_pass"] if is_pass else st["font_badge_fail"],
+                    fill=st["fill_pass"] if is_pass else st["fill_fail"],
+                    alignment=st["align_center"],
+                    border=st["border_all"],
+                )
+                row_idx += 1
+
+        for idx, w in enumerate((38, 22, 24, 22, 42), 1):
+            ws.column_dimensions[get_column_letter(idx)].width = w
+        ws.freeze_panes = "A4"
+
+        out = io.BytesIO()
+        wb.save(out)
+        out.seek(0)
+        return out
+
 
 
 

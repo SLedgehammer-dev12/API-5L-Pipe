@@ -253,6 +253,12 @@ class SpecimenVisualizer3D {
             case 'wall_thickness_derating':
                 this.buildPipeDerating3D(this.pipeData);
                 break;
+            case 'pipe_coating':
+            case 'coating':
+            case 'coating_3lpe':
+            case 'hdpe_coating':
+                this.buildPipeCoating3D(this.pipeData);
+                break;
             default:
                 this.buildGenericBlock(specimenKey);
                 break;
@@ -1459,6 +1465,92 @@ class SpecimenVisualizer3D {
         const mat = new THREE.MeshStandardMaterial({ color: 0x3b82f6, metalness: 0.8, roughness: 0.3 });
         const mesh = new THREE.Mesh(geom, mat);
         this.currentMeshGroup.add(mesh);
+    }
+
+    // -------------------------------------------------------------
+    // SPECIMEN 12: 3LPE / HDPE External Coating Layers & Cutback (Three.js)
+    // -------------------------------------------------------------
+    buildPipeCoating3D(pd) {
+        const s = (pd && pd.input_summary) || {};
+        const d = parseFloat(s.diameter_mm) || 1219.0;
+        const dInch = s.diameter_inch || '48"';
+        const ext = (pd && pd.coating_preview) || {};
+        const totalMm = parseFloat(ext.design_total_mm) || (d >= 812.8 ? 3.7 : (d >= 508.0 ? 3.2 : 2.9));
+        const cutbackMm = parseFloat(ext.cutback_mm) || 90.0;
+        const holidayKv = parseFloat(ext.required_holiday_kv) || 25.0;
+        const coatedOd = d + 2.0 * totalMm;
+
+        this.updateBadge(
+            '3LPE / HDPE Dış Kaplama Katmanları & Cutback Modeli',
+            `${dInch} (OD ${d.toFixed(1)} mm) → Kaplamalı OD = ${coatedOd.toFixed(2)} mm • Toplam 3LPE = ${totalMm.toFixed(2)} mm • Cutback = ${cutbackMm.toFixed(0)} mm • Holiday = ${holidayKv.toFixed(1)} kV`
+        );
+
+        const thetaLength = (3.0 * Math.PI) / 2.0;
+        const pipeLen = 18.0;
+        const coatedLen = 14.5;
+        const coatedOffsetY = -(pipeLen - coatedLen) / 2.0;
+
+        // 1. Inner Steel Pipe Shell extending to both bare ends
+        const steelMat = new THREE.MeshStandardMaterial({
+            color: 0x64748b,
+            metalness: 0.85,
+            roughness: 0.25,
+            side: THREE.DoubleSide
+        });
+        const steelMesh = new THREE.Mesh(
+            new THREE.CylinderGeometry(8.2, 8.2, pipeLen, 48, 1, false, 0, thetaLength),
+            steelMat
+        );
+        this.currentMeshGroup.add(steelMesh);
+
+        // 2. Emerald FBE Primer Layer
+        const fbeMat = new THREE.MeshStandardMaterial({
+            color: 0x10b981,
+            metalness: 0.25,
+            roughness: 0.4,
+            side: THREE.DoubleSide
+        });
+        const fbeMesh = new THREE.Mesh(
+            new THREE.CylinderGeometry(8.45, 8.45, coatedLen + 0.35, 48, 1, false, 0, thetaLength),
+            fbeMat
+        );
+        fbeMesh.position.y = coatedOffsetY + 0.15;
+        this.currentMeshGroup.add(fbeMesh);
+
+        // 3. Amber Copolymer Adhesive Layer
+        const adhMat = new THREE.MeshStandardMaterial({
+            color: 0xf59e0b,
+            metalness: 0.2,
+            roughness: 0.45,
+            side: THREE.DoubleSide
+        });
+        const adhMesh = new THREE.Mesh(
+            new THREE.CylinderGeometry(8.7, 8.7, coatedLen + 0.18, 48, 1, false, 0, thetaLength),
+            adhMat
+        );
+        adhMesh.position.y = coatedOffsetY + 0.08;
+        this.currentMeshGroup.add(adhMesh);
+
+        // 4. Outer HDPE Jacket + Tapered Bevel Transition Collar
+        const hdpeMat = new THREE.MeshStandardMaterial({
+            color: 0x1e293b,
+            metalness: 0.15,
+            roughness: 0.55,
+            side: THREE.DoubleSide
+        });
+        const hdpeMesh = new THREE.Mesh(
+            new THREE.CylinderGeometry(9.25, 9.25, coatedLen - 0.5, 48, 1, false, 0, thetaLength),
+            hdpeMat
+        );
+        hdpeMesh.position.y = coatedOffsetY - 0.25;
+        this.currentMeshGroup.add(hdpeMesh);
+
+        const bevelCollar = new THREE.Mesh(
+            new THREE.CylinderGeometry(8.7, 9.25, 0.55, 48, 1, false, 0, thetaLength),
+            hdpeMat
+        );
+        bevelCollar.position.y = coatedOffsetY + (coatedLen - 0.5) / 2.0 + 0.02;
+        this.currentMeshGroup.add(bevelCollar);
     }
 
     // -------------------------------------------------------------

@@ -1317,6 +1317,115 @@ const SPECIMEN_DRAWINGS = {
     },
     derating: (pd) => SPECIMEN_DRAWINGS.pipe_derating(pd),
 
+    // ------------------------------------------------------------------
+    // 3LPE / HDPE External Coating Structure & Cutback Detail
+    // BOTAŞ 5410 R1 / DIN 30670 / ISO 21809-1
+    // ------------------------------------------------------------------
+    pipe_coating: (pd) => {
+        const s = (pd && pd.input_summary) || {};
+        const d = parseFloat(s.diameter_mm) || 1219.0;
+        const dInch = s.diameter_inch || '48"';
+        const t = parseFloat(s.wall_thickness_mm) || 14.30;
+        const ext = (pd && pd.coating_preview) || {};
+        const totalMm = parseFloat(ext.design_total_mm) || (d >= 812.8 ? 3.7 : (d >= 508.0 ? 3.2 : 2.9));
+        const fbeUm = parseFloat(ext.design_fbe_um) || 120;
+        const adhUm = parseFloat(ext.design_adhesive_um) || 120;
+        const hdpeMm = Math.max(0.5, totalMm - (fbeUm + adhUm) / 1000.0);
+        const coatedOd = d + 2.0 * totalMm;
+        const cutbackMm = parseFloat(ext.cutback_mm) || 90;
+        const holidayKv = parseFloat(ext.required_holiday_kv) || 25.0;
+
+        return `
+    <div style="width:100%; background:#0b1120; border-radius:10px; padding:10px; color:#f8fafc; font-family:'Inter', sans-serif; border:1px solid #1e293b;">
+      <svg viewBox="0 0 740 385" style="width:100%; height:auto; display:block;">
+        <defs>
+          <marker id="coat-arr-c" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto">
+            <path d="M0,0 L6,3 L0,6 Z" fill="#38bdf8" />
+          </marker>
+          <marker id="coat-arr-a" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto">
+            <path d="M0,0 L6,3 L0,6 Z" fill="#f59e0b" />
+          </marker>
+        </defs>
+
+        <text x="370" y="24" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#38bdf8">
+          3LPE / HDPE DIŞ KAPLAMA KATMAN YAPISI VE CUTBACK PROFİLİ
+        </text>
+        <text x="370" y="42" text-anchor="middle" font-size="9.5" fill="#94a3b8">
+          ${dInch} (OD ${d.toFixed(1)} mm × t=${t.toFixed(2)} mm) • Kaplamalı OD = ${coatedOd.toFixed(2)} mm • Toplam 3LPE = ${totalMm.toFixed(2)} mm • Holiday: ${holidayKv.toFixed(1)} kV
+        </text>
+
+        <!-- LEFT: CROSS-SECTION LAYER RINGS -->
+        <rect x="20" y="56" width="335" height="215" rx="8" fill="#0f172a" stroke="#1e293b" />
+        <text x="187" y="74" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#e2e8f0">1. RADYAL KATMAN KESİTİ (3 KATMANLI HDPE)</text>
+
+        <circle cx="135" cy="172" r="76" fill="#0f172a" stroke="#38bdf8" stroke-width="2" />
+        <circle cx="135" cy="172" r="72" fill="#1e293b" stroke="#0284c7" stroke-width="1" />
+        <circle cx="135" cy="172" r="57" fill="#f59e0b" />
+        <circle cx="135" cy="172" r="51" fill="#10b981" />
+        <circle cx="135" cy="172" r="45" fill="#64748b" />
+        <circle cx="135" cy="172" r="30" fill="#090d16" />
+        <text x="135" y="175" text-anchor="middle" font-size="8.5" font-weight="bold" fill="#94a3b8">ÇELİK</text>
+
+        <!-- Layer legend on right of rings -->
+        <rect x="225" y="96" width="10" height="10" rx="2" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5" />
+        <text x="240" y="104" font-size="8.5" font-weight="bold" fill="#38bdf8">HDPE Dış Kılıf</text>
+        <text x="240" y="115" font-size="8" fill="#cbd5e1">${hdpeMm.toFixed(2)} mm (Siyah PE)</text>
+
+        <rect x="225" y="132" width="10" height="10" rx="2" fill="#f59e0b" />
+        <text x="240" y="140" font-size="8.5" font-weight="bold" fill="#fbbf24">Yapıştırıcı (Adh)</text>
+        <text x="240" y="151" font-size="8" fill="#cbd5e1">${adhUm.toFixed(0)} µm Kopolimer</text>
+
+        <rect x="225" y="168" width="10" height="10" rx="2" fill="#10b981" />
+        <text x="240" y="176" font-size="8.5" font-weight="bold" fill="#34d399">FBE Astar</text>
+        <text x="240" y="187" font-size="8" fill="#cbd5e1">${fbeUm.toFixed(0)} µm (Sa 2.5 üstü)</text>
+
+        <rect x="225" y="204" width="10" height="10" rx="2" fill="#64748b" />
+        <text x="240" y="212" font-size="8.5" font-weight="bold" fill="#e2e8f0">API 5L Çelik</text>
+        <text x="240" y="223" font-size="8" fill="#cbd5e1">t = ${t.toFixed(2)} mm</text>
+
+        <!-- RIGHT: LONGITUDINAL CUTBACK PROFILE -->
+        <rect x="370" y="56" width="350" height="215" rx="8" fill="#0f172a" stroke="#1e293b" />
+        <text x="545" y="74" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#e2e8f0">2. BORU UCU CUTBACK & PAH DETAYI</text>
+
+        <!-- Steel wall bar -->
+        <polygon points="400,152 675,152 688,162 688,198 400,198" fill="#64748b" stroke="#94a3b8" stroke-width="1" />
+        <!-- FBE + Adhesive layers stopping at cutback -->
+        <rect x="400" y="146" width="190" height="6" fill="#10b981" />
+        <rect x="400" y="140" width="186" height="6" fill="#f59e0b" />
+        <!-- HDPE Jacket with 25deg bevel chamfer -->
+        <polygon points="400,122 572,122 590,140 400,140" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5" />
+
+        <!-- Cutback dimension line -->
+        <line x1="590" y1="106" x2="688" y2="106" stroke="#38bdf8" stroke-width="1.2" marker-end="url(#coat-arr-c)" />
+        <line x1="590" y1="100" x2="590" y2="152" stroke="#38bdf8" stroke-width="0.8" stroke-dasharray="3,2" />
+        <line x1="688" y1="100" x2="688" y2="162" stroke="#38bdf8" stroke-width="0.8" stroke-dasharray="3,2" />
+        <text x="639" y="100" text-anchor="middle" font-size="8.5" font-weight="bold" fill="#38bdf8">Cutback = ${cutbackMm.toFixed(0)} mm</text>
+
+        <!-- Bevel angle callout -->
+        <line x1="562" y1="112" x2="582" y2="132" stroke="#f59e0b" stroke-width="1" marker-end="url(#coat-arr-a)" />
+        <text x="558" y="109" text-anchor="end" font-size="8" font-weight="bold" fill="#fbbf24">PE Pah: 20° - 30°</text>
+
+        <!-- Bare end zone & protective varnish -->
+        <rect x="630" y="148" width="45" height="4" fill="#a855f7" opacity="0.8" />
+        <text x="652" y="218" text-anchor="middle" font-size="7.8" fill="#cbd5e1">Boyasız Uç (45-55 mm)</text>
+        <text x="652" y="230" text-anchor="middle" font-size="7.5" fill="#c084fc">+ Geçici Şeffaf Vernik</text>
+
+        <!-- Holiday callout -->
+        <text x="485" y="224" text-anchor="middle" font-size="8" font-weight="bold" fill="#34d399">⚡ ${holidayKv.toFixed(1)} kV %100 Holiday Taraması</text>
+
+        <!-- BOTTOM SUMMARY -->
+        <rect x="20" y="282" width="700" height="86" rx="6" fill="#0f172a" stroke="#334155" stroke-width="1.2" />
+        <text x="36" y="302" font-size="9.5" font-weight="bold" fill="#38bdf8">BOTAŞ 5410 R1 / DIN 30670 / ISO 21809-1 KRİTERLERİ:</text>
+        <text x="36" y="320" font-size="8.8" fill="#e2e8f0">• <tspan font-weight="bold" fill="#34d399">Yüzey Hazırlığı:</tspan> Min Sa 2½ (ISO 8501-1), Pürüzlülük Rz 60-100 µm, Çiğ Noktası +3°C, Tuz ≤ 20 mg/m²</text>
+        <text x="36" y="336" font-size="8.8" fill="#e2e8f0">• <tspan font-weight="bold" fill="#fbbf24">Soyulma & Darbe:</tspan> 23°C Soyulma ≥ 150 N/cm (BOTAŞ/S-v), Darbe ≥ 5.0 J/mm, İndentasyon 23°C ≤ 0.20 mm</text>
+        <text x="36" y="352" font-size="8.8" fill="#94a3b8">• <tspan fill="#cbd5e1">Tamir Limiti:</tspan> Boru başına azami 3 tamir, tek tamir ≤ 25 cm², toplam ≤ 200 cm², yama bindirme ≥ 50 mm</text>
+      </svg>
+    </div>`;
+    },
+    coating: (pd) => SPECIMEN_DRAWINGS.pipe_coating(pd),
+    coating_3lpe: (pd) => SPECIMEN_DRAWINGS.pipe_coating(pd),
+    hdpe_coating: (pd) => SPECIMEN_DRAWINGS.pipe_coating(pd),
+
 
     // ------------------------------------------------------------------
     // Residual Stress Ring Test (BOTAŞ Madde 3.3.9) — 150 mm ring cut +

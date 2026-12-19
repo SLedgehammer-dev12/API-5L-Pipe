@@ -117,7 +117,12 @@ TRANSLATIONS = {
         'ocr_modal_clear_key': 'Anahtarı Temizle',
         'ocr_modal_kvkk_warning': 'KVKK / Veri Gizliliği Uyarısı: Google Gemini bulut sağlayıcısı aktifken yerel OCR güveni düşük olan taranmış ITP sayfalarının görüntü ve metinleri Google sunucularına gönderilir. Kapalı ağ veya gizli dokümanlar için Yerel Ollama veya Salt Çevrimdışı OCR kullanın.',
         'ocr_modal_save': 'Ayarları Kaydet',
-        'ocr_modal_cancel': 'Kapat'
+        'ocr_modal_cancel': 'Kapat',
+        'coating_title': '3LPE / HDPE Dış Kaplama Mühendislik, Sarfiyat & Kalite Kontrol',
+        'coating_sub': 'BOTAŞ 5410 R1, DIN 30670 & ISO 21809-1 — Çapa Göre Kalınlık, FBE/Adhesive/HDPE Sarfiyatı, Cutback & Holiday Testi',
+        'coating_btn_3d': '3LPE 3D Model',
+        'coating_btn_2d': '2D Çizim',
+        'coating_btn_excel': 'Kaplama Excel Föyü'
     },
     'en': {
         'app_title': 'API 5L PSL2 & BOTAŞ Pipe QA/QC & Acceptance Suite',
@@ -232,7 +237,12 @@ TRANSLATIONS = {
         'ocr_modal_clear_key': 'Clear Key',
         'ocr_modal_kvkk_warning': 'Privacy Notice: When cloud Google Gemini is active, scanned ITP page images/text with low local OCR confidence are sent to Google cloud servers. Use Local Ollama or offline OCR for confidential documents.',
         'ocr_modal_save': 'Save Settings',
-        'ocr_modal_cancel': 'Close'
+        'ocr_modal_cancel': 'Close',
+        'coating_title': '3LPE / HDPE External Coating Engineering, Consumption & QC',
+        'coating_sub': 'BOTAŞ 5410 R1, DIN 30670 & ISO 21809-1 — Diameter-Tiered Thickness, FBE/Adhesive/HDPE Consumption, Cutback & Holiday Test',
+        'coating_btn_3d': '3LPE 3D Model',
+        'coating_btn_2d': '2D Drawing',
+        'coating_btn_excel': 'Coating Excel Sheet'
     }
 }
 

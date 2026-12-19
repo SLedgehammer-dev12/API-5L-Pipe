@@ -1,3 +1,31 @@
+# Sürüm Notları / Release Notes - v2.15.0
+
+## 🛡️ API 5L PSL1/PSL2 & BOTAŞ Boru Kalite Güvence — 3LPE / HDPE Dış Kaplama Mühendislik, 2D/3D Görselleştirme & QC Modülü (v2.15.0)
+
+Bu sürüm (**v2.15.0**), **3 Katmanlı Polietilen (3LPE / HDPE) Dış Kaplama** için uçtan uca mühendislik hesaplama, malzeme sarfiyatı, 2D/3D etkileşimli kesit & cutback görselleştirme, fabrika kalite kontrol (`PASS/FAIL`) ve kurumsal Excel föyü modülünü ekler.
+
+---
+
+### 🌟 v2.15.0 ile Gelen Başlıca Yenilikler
+
+1. **🛡️ 3LPE / HDPE Dış Kaplama Mühendislik Motoru ([`core/coating_engine.py`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/core/coating_engine.py)):**
+   - **5 Standart Profili:** `BOTAŞ 5410 R1 (Tip S-v Güçlendirilmiş HDPE)`, `DIN 30670 S-v/N-v`, `DIN 30670 N-n/S-n`, `ISO 21809-1 Class B3` ve `ISO 21809-1 Class B2`.
+   - **Çapa Göre Kademeli Kalınlık:** Normal sınıf (`1.8 – 3.0 mm`) ve güçlendirilmiş sınıf (`2.5 – 3.7 mm`) kalınlık basamakları ile kaynak kepi üzeri `-10%` alt sınırı.
+   - **Katman Sarfiyatı & Ağırlık:** $\rho_{\text{FBE}} = 1450$, $\rho_{\text{Adh}} = 930$, $\rho_{\text{HDPE}} = 950\text{ kg/m}^3$ yoğunluklarıyla `kg/m`, `kg/boru`, `kg/km`, kaplamalı dış çap (`Coated OD`) ve toplam kaplamalı boru ağırlığı hesabı.
+   - **Fabrika Kalite Kontrol (`PASS/FAIL`):** Gövde/kaynak kalınlığı, FBE/yapıştırıcı mikronu, cutback (`80–100 mm` / `100–150 mm`), Holiday test gerilimi (BOTAŞ sabit `25.0 kV`, diğerleri `min(25.0, 5 + 5·t)`), darbe enerjisi (`J`), soyulma (`N/cm`) ve kumlama pürüzlülüğü (`Rz`) doğrulaması.
+
+2. **📐 2D SVG & 🧊 3D WebGL Katmanlı Görselleştirme ([`static/js/specimen_drawings.js`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/static/js/specimen_drawings.js), [`static/js/specimen_visualizer_3d.js`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/static/js/specimen_visualizer_3d.js)):**
+   - Çelik + FBE Astar + Yapıştırıcı + HDPE Dış Kılıf halkalarını, boru ucu cutback mesafesini ve `20°–30°` PE pah yakasını gösteren canlı 2D mühendislik kesiti ve 270° kesitli Three.js 3D model.
+
+3. **📊 2. Sekme Arayüz Kartı, API & Kurumsal Excel Föyü ([`app.py`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/app.py), [`core/excel_exporter.py`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/core/excel_exporter.py), [`templates/index.html`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/templates/index.html), [`static/js/app.js`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/static/js/app.js)):**
+   - `POST /api/coating-calc`, `POST /api/export-coating-excel` ve tam TR/EN i18n desteğiyle [`.xlsx`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/core/excel_exporter.py) föy çıktısı.
+
+4. **✅ Test & Doğrulama:**
+   - `pytest -q`: **127 passed, 2 skipped** ([`tests/test_coating_engine.py`](file:///Users/macbook/Documents/Kodlama/API%205L%20Pipe/tests/test_coating_engine.py) dahil).
+   - Golden master regresyon testleri: **2 passed, 2 skipped**; `ruff check .` ve canlı tarayıcı 2D/3D/Excel doğrulaması geçti.
+
+---
+
 # Sürüm Notları / Release Notes - v2.14.0
 
 ## 🧠 API 5L PSL1/PSL2 & BOTAŞ Boru Kalite Güvence — Air-Gapped OCRia-nano, Hibrit OCR/Excel/LLM & HITL ITP Denetçisi (v2.14.0)

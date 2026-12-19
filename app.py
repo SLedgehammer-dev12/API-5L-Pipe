@@ -36,6 +36,7 @@ from core.schemas import (
     ExportBevelRequest,
     ExportStraightnessRequest,
     ExportDeratingRequest,
+    ExportCoatingRequest,
     OCRSettingsUpdateRequest,
     PipeInput,
     ReportRequest,
@@ -44,6 +45,7 @@ from core.schemas import (
     HydroCalcRequest,
     ErwCalcRequest,
     BevelCalcRequest,
+    CoatingCalcRequest,
     StraightnessCalcRequest,
     DeratingCalcRequest,
     VerificationRequest,
@@ -999,6 +1001,102 @@ async def export_derating_excel_endpoint(data: ExportDeratingRequest = Body(...)
         excel_file,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers=headers
+    )
+
+
+@app.post("/api/coating-calc")
+async def api_coating_calc(data: CoatingCalcRequest = Body(...)):
+    """Calculates 3LPE / HDPE external pipe coating thickness, consumption, weight & QC PASS/FAIL."""
+    from core.coating_engine import CoatingEngine
+
+    d_mm = data.diameter_mm
+    if d_mm is None and data.diameter_inch:
+        from core.database import get_pipe_size_by_inch
+        ps = get_pipe_size_by_inch(data.diameter_inch)
+        d_mm = ps['mm'] if ps else 1219.0
+    elif d_mm is None:
+        d_mm = 1219.0
+
+    try:
+        res = CoatingEngine.calculate_coating(
+            diameter_mm=float(d_mm),
+            wall_thickness_mm=float(data.wall_thickness_mm or 14.30),
+            pipe_length_m=float(data.pipe_length_m or 12.0),
+            material_grade=str(data.material_grade or "X65"),
+            manufacturing_process=str(data.manufacturing_process or "SAWH"),
+            coating_standard=str(data.coating_standard or "BOTAS_5410"),
+            target_total_thickness_mm=data.target_total_thickness_mm,
+            target_fbe_um=data.target_fbe_um,
+            target_adhesive_um=data.target_adhesive_um,
+            cutback_mm=data.cutback_mm,
+            actual_total_thickness_mm=data.actual_total_thickness_mm,
+            actual_weld_thickness_mm=data.actual_weld_thickness_mm,
+            actual_fbe_um=data.actual_fbe_um,
+            actual_adhesive_um=data.actual_adhesive_um,
+            actual_cutback_mm=data.actual_cutback_mm,
+            actual_holiday_kv=data.actual_holiday_kv,
+            actual_holiday_defects=data.actual_holiday_defects,
+            actual_peel_23c_n_cm=data.actual_peel_23c_n_cm,
+            actual_rz_um=data.actual_rz_um,
+        )
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
+    return JSONResponse(content={"status": "success", "data": res})
+
+
+@app.post("/api/export-coating-excel")
+async def export_coating_excel_endpoint(data: ExportCoatingRequest = Body(...)):
+    """Exports 3LPE / HDPE external coating engineering & QC report to corporate Excel."""
+    from core.coating_engine import CoatingEngine
+
+    project_info = data.project_info or {}
+    c_data = data.coating_data or {}
+    pipe_info = data.pipe_info or {}
+    lang = data.lang or "tr"
+
+    d_val = float(pipe_info.get('diameter_mm') or c_data.get('diameter_mm') or 1219.0)
+    t_val = float(pipe_info.get('wall_thickness_mm') or c_data.get('wall_thickness_mm') or 14.30)
+    l_val = float(pipe_info.get('pipe_length_m') or c_data.get('pipe_length_m') or 12.0)
+
+    try:
+        computed = CoatingEngine.calculate_coating(
+            diameter_mm=d_val,
+            wall_thickness_mm=t_val,
+            pipe_length_m=l_val,
+            material_grade=str(pipe_info.get('material_grade') or c_data.get('material_grade') or 'X65'),
+            manufacturing_process=str(pipe_info.get('manufacturing_process') or c_data.get('manufacturing_process') or 'SAWH'),
+            coating_standard=str(c_data.get('coating_standard') or 'BOTAS_5410'),
+            target_total_thickness_mm=c_data.get('target_total_thickness_mm'),
+            target_fbe_um=c_data.get('target_fbe_um'),
+            target_adhesive_um=c_data.get('target_adhesive_um'),
+            cutback_mm=c_data.get('cutback_mm'),
+            actual_total_thickness_mm=c_data.get('actual_total_thickness_mm'),
+            actual_weld_thickness_mm=c_data.get('actual_weld_thickness_mm'),
+            actual_fbe_um=c_data.get('actual_fbe_um'),
+            actual_adhesive_um=c_data.get('actual_adhesive_um'),
+            actual_cutback_mm=c_data.get('actual_cutback_mm'),
+            actual_holiday_kv=c_data.get('actual_holiday_kv'),
+            actual_holiday_defects=c_data.get('actual_holiday_defects'),
+            actual_peel_23c_n_cm=c_data.get('actual_peel_23c_n_cm'),
+            actual_rz_um=c_data.get('actual_rz_um'),
+        )
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
+
+    excel_file = await run_in_threadpool(
+        ExcelExporter.export_coating_report,
+        project_info,
+        {**c_data, **computed},
+        pipe_info=pipe_info,
+        lang=lang,
+    )
+    safe_no = _safe_filename_part(project_info.get('project_no'), 'COATING')
+    safe_dia = _safe_filename_part(pipe_info.get('diameter_inch') or f"{d_val:.0f}mm", '48in')
+    filename = f"3LPE_HDPE_Kaplama_Raporu_{safe_no}_{safe_dia}.xlsx"
+    return StreamingResponse(
+        excel_file,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={'Content-Disposition': f'attachment; filename="{filename}"'},
     )
 
 

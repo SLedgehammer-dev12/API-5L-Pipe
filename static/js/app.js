@@ -893,6 +893,7 @@ function updateVisualizers(pipeData) {
     renderBevelCard(pipeData);
     renderStraightnessCard(pipeData);
     renderDeratingCard(pipeData);
+    renderCoatingCard(pipeData);
 }
 
 // ============================================================================
@@ -2232,6 +2233,175 @@ async function calculateDeratingFromInputs(pipeData) {
     } catch (e) {
         console.error("Derating calculation error:", e);
     }
+}
+
+function _readCoatingInputsPayload(pipeData) {
+    const pd = pipeData || (calculatedPipes && calculatedPipes[selectedPipeIndex]) || {};
+    const inp = pd.input_summary || {};
+    const numOrNull = (id) => {
+        const el = document.getElementById(id);
+        if (!el || String(el.value || "").trim() === "") return null;
+        const v = parseFloat(el.value);
+        return isNaN(v) ? null : v;
+    };
+    return {
+        pd,
+        payload: {
+            diameter_mm: parseFloat(inp.diameter_mm) || 1219.0,
+            diameter_inch: inp.diameter_inch || '48"',
+            wall_thickness_mm: parseFloat(inp.wall_thickness_mm) || 14.30,
+            pipe_length_m: parseFloat(inp.pipe_length_m) || 12.0,
+            material_grade: inp.material_grade || "X65",
+            manufacturing_process: inp.manufacturing_process || "SAWH",
+            coating_standard: document.getElementById("coat-std")?.value || "BOTAS_5410",
+            target_total_thickness_mm: numOrNull("coat-in-target-thk"),
+            target_fbe_um: numOrNull("coat-in-fbe"),
+            target_adhesive_um: numOrNull("coat-in-adh"),
+            cutback_mm: numOrNull("coat-in-cutback"),
+            actual_total_thickness_mm: numOrNull("coat-act-total"),
+            actual_weld_thickness_mm: numOrNull("coat-act-weld"),
+            actual_fbe_um: numOrNull("coat-act-fbe"),
+            actual_cutback_mm: numOrNull("coat-act-cutback"),
+            actual_peel_23c_n_cm: numOrNull("coat-act-peel"),
+            actual_rz_um: numOrNull("coat-act-rz")
+        }
+    };
+}
+
+function renderCoatingCard(pipeData) {
+    const card = document.getElementById("coating-card");
+    if (!card) return;
+    const preview = document.getElementById("coating-2d-preview-container");
+    if (preview && typeof getSpecimenDrawing === "function") {
+        preview.innerHTML = getSpecimenDrawing("pipe_coating", pipeData);
+    }
+    calculateCoatingFromInputs(pipeData);
+}
+
+async function calculateCoatingFromInputs(pipeData) {
+    const { pd, payload } = _readCoatingInputsPayload(pipeData);
+    try {
+        const resp = await fetch("/api/coating-calc", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+        });
+        const res = await resp.json();
+        if (!resp.ok || res.status !== "success" || !res.data) {
+            const msg = document.getElementById("coat-input-msg");
+            if (msg) {
+                msg.className = "text-[10px] text-rose-700 font-medium";
+                msg.innerText = `⚠️ ${res?.message || "Geçersiz kaplama parametresi"}`;
+            }
+            return;
+        }
+        const r = res.data;
+        if (pd && typeof pd === "object") pd.coating_preview = r;
+
+        const setTxt = (id, val) => {
+            const el = document.getElementById(id);
+            if (el) el.innerText = val;
+        };
+        setTxt("coat-kpi-min-thk", `${r.min_total_mm.toFixed(2)} / ${r.min_weld_crown_mm.toFixed(2)} mm`);
+        setTxt("coat-kpi-coated-od", `${r.coated_od_mm.toFixed(2)} mm`);
+        setTxt("coat-kpi-weight", `${r.total_coating_kg_per_pipe.toFixed(1)} kg`);
+        setTxt("coat-kpi-holiday", `${r.required_holiday_kv.toFixed(1)} kV`);
+
+        setTxt("coat-param-layers", `FBE ${r.design_fbe_um} µm + Adh ${r.design_adhesive_um} µm + HDPE ${r.design_hdpe_mm.toFixed(2)} mm (${r.coated_surface_area_m2.toFixed(1)} m²)`);
+        setTxt("coat-param-consumption", `FBE ${r.fbe_kg_per_pipe.toFixed(1)} / Adh ${r.adhesive_kg_per_pipe.toFixed(1)} / HDPE ${r.hdpe_kg_per_pipe.toFixed(1)} kg (${r.total_coating_kg_per_km.toFixed(0)} kg/km)`);
+        setTxt("coat-param-total-weight", `${r.bare_pipe_weight_kg.toFixed(0)} + ${r.total_coating_kg_per_pipe.toFixed(1)} = ${r.total_coated_pipe_weight_kg.toFixed(1)} kg (+%${r.coating_weight_pct.toFixed(2)})`);
+        setTxt("coat-param-impact", `Darbe ≥ ${r.required_impact_energy_j.toFixed(1)} J • Soyulma ≥ ${r.min_peel_23c_n_cm.toFixed(0)} N/cm • Max ${r.max_repairs_per_pipe} tamir`);
+
+        const preview = document.getElementById("coating-2d-preview-container");
+        if (preview && typeof getSpecimenDrawing === "function") {
+            preview.innerHTML = getSpecimenDrawing("pipe_coating", pd);
+        }
+
+        const badge = document.getElementById("coat-verdict-badge");
+        const msg = document.getElementById("coat-input-msg");
+        if (badge && msg) {
+            if (r.is_compliant) {
+                badge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800";
+                badge.innerText = "✓ UYGUN (PASS)";
+                msg.className = "text-[10px] text-emerald-700 font-medium";
+                msg.innerText = `✓ Tüm kaplama kontrolleri (${r.checks.length} kriter) ${r.coating_standard} limitleri dahilinde.`;
+            } else {
+                badge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800";
+                badge.innerText = "✗ RED (FAIL)";
+                const fails = r.checks.filter(c => c.status === "FAIL").map(c => c.parameter).join(", ");
+                msg.className = "text-[10px] text-rose-700 font-medium";
+                msg.innerText = `⚠️ Standart sapması tespit edildi: ${fails}`;
+            }
+        }
+    } catch (e) {
+        console.error("Coating calculation error:", e);
+    }
+}
+
+async function exportCoatingExcel() {
+    const btn = document.getElementById("btn-export-coating-excel");
+    const { pd, payload } = _readCoatingInputsPayload();
+    const inp = pd.input_summary || {};
+    if (btn) btn.disabled = true;
+    try {
+        showToast("3LPE / HDPE Kaplama Hesap Föyü Excel olarak hazırlanıyor...", "info");
+        const resp = await fetch("/api/export-coating-excel", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                project_info: activeProject.project_info || {},
+                coating_data: payload,
+                pipe_info: {
+                    diameter_inch: inp.diameter_inch || '48"',
+                    diameter_mm: payload.diameter_mm,
+                    wall_thickness_mm: payload.wall_thickness_mm,
+                    pipe_length_m: payload.pipe_length_m,
+                    material_grade: payload.material_grade,
+                    manufacturing_process: payload.manufacturing_process,
+                    standard_type: payload.coating_standard
+                },
+                lang: currentLang || "tr"
+            })
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const blob = await resp.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        const safeDia = String(inp.diameter_inch || "48in").replace(/[^a-zA-Z0-9_\-\.]/g, "");
+        a.download = `3LPE_HDPE_Kaplama_Raporu_${safeDia}.xlsx`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+        showToast("✓ 3LPE / HDPE Kaplama Excel raporu indirildi!", "success");
+    } catch (err) {
+        showToast("Kaplama Excel indirme hatası: " + err.message, "error");
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+function openCoatingSpecimenModal(viewMode = '3d') {
+    const modal = document.getElementById("itp-info-modal");
+    const title = document.getElementById("itp-info-title");
+    if (!modal || !title) return;
+
+    window._itpData = window._itpData || [];
+    let idx = window._itpData.findIndex(x => x && ['pipe_coating', 'coating', 'coating_3lpe', 'hdpe_coating'].includes(x.specimen_figure));
+    if (idx === -1) {
+        idx = window._itpData.length;
+        window._itpData.push({
+            test: "3LPE / HDPE Dış Kaplama & Cutback Modeli",
+            clause: "BOTAŞ 5410 R1 / DIN 30670 / ISO 21809-1",
+            clause_ref: "3 Katmanlı Kaplama: FBE Astar (≥120 µm) + Kopolimer Yapıştırıcı (≥120 µm) + HDPE Dış Kılıf.\nUç Hazırlığı: Cutback 80–100 mm, Boyasız Bölüm 45–55 mm, PE Pah Açısı 20°–30°.\nHoliday Testi: 25 kV tam yüzey taramasında sıfır kıvılcım.",
+            frequency: "Her boru (%100 kalınlık & holiday taraması)",
+            location: "Tüm kaplı yüzey ve boru uçları",
+            specimen: "3LPE / HDPE Katmanlı Boru Kesiti",
+            specimen_figure: "pipe_coating"
+        });
+    }
+    openItpInfoModal('figure', idx, viewMode);
 }
 
 function sawhRedraw() {
@@ -4088,7 +4258,7 @@ async function loadTestPlan() {
                     ${hasFig ? `
                     <span class="inline-flex items-center gap-1 ml-1.5">
                         <button onclick="event.stopPropagation(); openItpInfoModal('figure', ${i}, '2d')" class="itp-info-btn text-blue-600 hover:text-blue-800" title="2D Çizimi göster">📐</button>
-                        ${['tensile_strip', 'tensile_round', 'tensile_weld', 'charpy', 'dwtt', 'flattening', 'flattening_test', 'pipe_bevel', 'bevel', 'dimensional_bevel_ends', 'pipe_straightness', 'straightness', 'dimensional_straightness', 'pipe_derating', 'derating', 'wall_thickness_derating'].includes(tp.specimen_figure) ? `
+                        ${['tensile_strip', 'tensile_round', 'tensile_weld', 'charpy', 'dwtt', 'flattening', 'flattening_test', 'pipe_bevel', 'bevel', 'dimensional_bevel_ends', 'pipe_straightness', 'straightness', 'dimensional_straightness', 'pipe_derating', 'derating', 'wall_thickness_derating', 'pipe_coating', 'coating', 'coating_3lpe', 'hdpe_coating'].includes(tp.specimen_figure) ? `
                         <button onclick="event.stopPropagation(); openItpInfoModal('figure', ${i}, '3d')" class="itp-info-btn text-indigo-600 hover:text-indigo-800" title="3D Etkileşimli Modeli göster">🧊</button>` : ''}
                     </span>` : ''}
                 </td>
@@ -4100,7 +4270,7 @@ async function loadTestPlan() {
                     <div class="border border-slate-200 rounded-xl bg-white p-3 shadow-sm">
                         <div class="flex items-center justify-between mb-2">
                             <span class="font-bold text-xs text-slate-800">Numune Çizimi (API 5L Standart Referansı)</span>
-                            ${['tensile_strip', 'tensile_round', 'tensile_weld', 'charpy', 'dwtt', 'flattening', 'flattening_test', 'pipe_bevel', 'bevel', 'dimensional_bevel_ends', 'pipe_straightness', 'straightness', 'dimensional_straightness', 'pipe_derating', 'derating', 'wall_thickness_derating'].includes(tp.specimen_figure) ? `
+                            ${['tensile_strip', 'tensile_round', 'tensile_weld', 'charpy', 'dwtt', 'flattening', 'flattening_test', 'pipe_bevel', 'bevel', 'dimensional_bevel_ends', 'pipe_straightness', 'straightness', 'dimensional_straightness', 'pipe_derating', 'derating', 'wall_thickness_derating', 'pipe_coating', 'coating', 'coating_3lpe', 'hdpe_coating'].includes(tp.specimen_figure) ? `
                             <button onclick="event.stopPropagation(); openItpInfoModal('figure', ${i}, '3d')" class="inline-flex items-center gap-1 px-2.5 py-1 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-lg text-xs font-semibold shadow hover:from-blue-700 hover:to-indigo-700 transition">
                                 <span>🧊</span> 3D Etkileşimli İncele
                             </button>` : ''}
@@ -4182,7 +4352,7 @@ function openItpInfoModal(type, idx, preferredView) {
     currentItpModalState.type = type;
     currentItpModalState.idx = idx;
 
-    const has3D = ['tensile_strip', 'tensile_round', 'tensile_weld', 'charpy', 'dwtt', 'flattening', 'flattening_test', 'pipe_bevel', 'bevel', 'dimensional_bevel_ends', 'pipe_straightness', 'straightness', 'dimensional_straightness', 'pipe_derating', 'derating', 'wall_thickness_derating'].includes(data.specimen_figure);
+    const has3D = ['tensile_strip', 'tensile_round', 'tensile_weld', 'charpy', 'dwtt', 'flattening', 'flattening_test', 'pipe_bevel', 'bevel', 'dimensional_bevel_ends', 'pipe_straightness', 'straightness', 'dimensional_straightness', 'pipe_derating', 'derating', 'wall_thickness_derating', 'pipe_coating', 'coating', 'coating_3lpe', 'hdpe_coating'].includes(data.specimen_figure);
 
     if (type === "clause") {
         if (toggle) toggle.classList.add("hidden");
