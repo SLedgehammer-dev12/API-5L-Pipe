@@ -31,6 +31,13 @@ def find_cached_model_dir() -> Optional[Path]:
         p = Path(env_dir)
         candidates.extend([p / "ocria-nano", p])
     candidates.append(TARGET_DIR)
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        candidates.append(Path(local_app_data) / "liteparse" / "models" / "ocria-nano")
+    candidates.append(Path.home() / "AppData" / "Local" / "liteparse" / "models" / "ocria-nano")
+    xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
+    if xdg_cache:
+        candidates.append(Path(xdg_cache) / "liteparse" / "models" / "ocria-nano")
     candidates.append(Path.home() / ".cache" / "liteparse" / "models" / "ocria-nano")
     for cand in candidates:
         if is_valid_model_dir(cand):

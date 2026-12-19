@@ -10,14 +10,16 @@ import pytest
 from pathlib import Path
 import sys
 
-sys.path.insert(0, "/Users/macbook/Documents/Kodlama/API 5L Pipe")
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
-from core.unlimited_ocr_engine import UnlimitedOCREngine
-from core.itp_audit_engine import ITPAuditEngine
+from core.unlimited_ocr_engine import UnlimitedOCREngine  # noqa: E402
+from core.itp_audit_engine import ITPAuditEngine  # noqa: E402
 
 
-GOLDEN_DIR = Path("/Users/macbook/Documents/Kodlama/API 5L Pipe/tests/golden_master")
-ITP_DIR = Path("/Users/macbook/Documents/Kodlama/API 5L Pipe/itp_sample_library")
+GOLDEN_DIR = ROOT_DIR / "tests" / "golden_master"
+ITP_DIR = ROOT_DIR / "itp_sample_library"
 
 
 def load_golden_master(filename: str) -> dict:

@@ -181,7 +181,7 @@ def preprocess_image_for_ocr(image: Any) -> Any:
 
 
 def ocria_model_dir() -> Optional[Path]:
-    """Locate installed ocria-nano model bundle (env, PyInstaller _MEIPASS, repo, or ~/.cache)."""
+    """Locate installed ocria-nano model bundle (env, PyInstaller _MEIPASS, repo, LOCALAPPDATA, or ~/.cache)."""
     candidates: List[Path] = []
     env_dir = os.environ.get("LITEPARSE_MODEL_DIR", "").strip()
     if env_dir:
@@ -192,6 +192,13 @@ def ocria_model_dir() -> Optional[Path]:
         candidates.append(Path(meipass) / "models" / "ocria-nano")
     repo_root = Path(__file__).resolve().parent.parent
     candidates.append(repo_root / "models" / "ocria-nano")
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        candidates.append(Path(local_app_data) / "liteparse" / "models" / "ocria-nano")
+    candidates.append(Path.home() / "AppData" / "Local" / "liteparse" / "models" / "ocria-nano")
+    xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
+    if xdg_cache:
+        candidates.append(Path(xdg_cache) / "liteparse" / "models" / "ocria-nano")
     candidates.append(Path.home() / ".cache" / "liteparse" / "models" / "ocria-nano")
     for cand in candidates:
         if (
@@ -212,6 +219,10 @@ def _ensure_ocria_runtime_env() -> Optional[Path]:
     if not os.environ.get("ORT_DYLIB_PATH"):
         for lib_name in ("libonnxruntime.dylib", "libonnxruntime.so", "onnxruntime.dll"):
             cand = model_dir / "runtime" / lib_name
+            if not cand.is_file():
+                cand_hit = next(model_dir.rglob(lib_name), None)
+                if cand_hit is not None and cand_hit.is_file():
+                    cand = cand_hit
             if cand.is_file():
                 os.environ["ORT_DYLIB_PATH"] = str(cand)
                 break
