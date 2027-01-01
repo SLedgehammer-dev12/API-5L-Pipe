@@ -80,7 +80,8 @@ class PipeVisualizer3D {
         this.applyTheme();
 
         // Resize Listener
-        window.addEventListener('resize', () => this.onResize());
+        this.onResizeBound = () => this.onResize();
+        window.addEventListener('resize', this.onResizeBound);
 
         // Start render loop
         this.animate();
@@ -336,6 +337,25 @@ class PipeVisualizer3D {
 
         if (this.renderer && this.scene && this.camera) {
             this.renderer.render(this.scene, this.camera);
+        }
+    }
+
+    dispose() {
+        this.pause();
+        if (this.onResizeBound) {
+            window.removeEventListener('resize', this.onResizeBound);
+            this.onResizeBound = null;
+        }
+        if (this.controls && typeof this.controls.dispose === 'function') {
+            this.controls.dispose();
+            this.controls = null;
+        }
+        if (this.renderer) {
+            if (typeof this.renderer.forceContextLoss === 'function') {
+                this.renderer.forceContextLoss();
+            }
+            this.renderer.dispose();
+            this.renderer = null;
         }
     }
 }

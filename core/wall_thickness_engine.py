@@ -97,6 +97,35 @@ class WallThicknessEngine:
         }
 
     @staticmethod
+    def compute_wall_thickness_tolerances(
+        wall_thickness_mm: float,
+        manufacturing_process: str = "SAWH",
+        is_botas: bool = True
+    ) -> Dict[str, float]:
+        t = float(wall_thickness_mm)
+        proc = str(manufacturing_process or "SAWH").upper().strip()
+        is_smls = "SMLS" in proc or "SEAMLESS" in proc or "DIKISSIZ" in proc
+
+        if is_smls:
+            tol_neg_abs = 0.5 if t <= 4.0 else (0.125 * t if t < 25.0 else max(3.0, 0.1 * t))
+            tol_pos_abs = 0.6 if t <= 4.0 else (0.15 * t if t < 25.0 else max(3.7, 0.1 * t))
+        else:
+            tol_neg_abs = 0.5 if t <= 5.0 else (0.10 * t if t < 15.0 else 1.5)
+            tol_pos_abs = 0.5 if t <= 5.0 else (0.10 * t if t < 15.0 else 1.5)
+
+        if is_botas:
+            tol_neg_abs = WallThicknessEngine.get_botas_wall_negative_tolerance(t)["tolerance_mm"]
+
+        return {
+            "tol_pos_pct": round((tol_pos_abs / t) * 100.0, 3) if t > 0 else 0.0,
+            "tol_neg_pct": round((-tol_neg_abs / t) * 100.0, 3) if t > 0 else 0.0,
+            "tol_pos_mm": round(tol_pos_abs, 3),
+            "tol_neg_mm": round(-tol_neg_abs, 3),
+            "t_min_allowed_mm": round(t - tol_neg_abs, 3),
+            "t_max_allowed_mm": round(t + tol_pos_abs, 3),
+        }
+
+    @staticmethod
     def compute_standard_min_wall_thickness(
         wall_thickness_mm: float,
         standard_code: str = "BOTAŞ",
@@ -299,11 +328,11 @@ class WallThicknessEngine:
         for k, v in target_schedule_table.items():
             k_clean = str(k).replace('\\', '').replace('"', '').replace("'", '').strip()
             if k_clean == inch_key or f"{k_clean}\"" == d_inch:
-                avail_thks = v
+                avail_thks = list(v)
                 break
             try:
                 if float(k_clean) == float(inch_key):
-                    avail_thks = v
+                    avail_thks = list(v)
                     break
             except (ValueError, TypeError):
                 pass
@@ -314,7 +343,7 @@ class WallThicknessEngine:
                 if abs(p['mm'] - d_mm) < 1.0:
                     matched_inch = p['inch'].replace('\\', '').replace('"', '').replace("'", '').strip()
                     if matched_inch in target_schedule_table:
-                        avail_thks = target_schedule_table[matched_inch]
+                        avail_thks = list(target_schedule_table[matched_inch])
                         break
 
         if not avail_thks:
@@ -325,9 +354,16 @@ class WallThicknessEngine:
                 31.75, 34.92, 38.10, 41.28, 44.45, 47.62, 50.80
             ]
 
-        # If required thickness exceeds highest standard schedule in table, dynamically append safe nominal thickness
-        if t_req > max(avail_thks):
-            step_thk = math.ceil(t_req / 0.5) * 0.5
+        if effective_apply_tolerance and 0.0 < tolerance_percent_used < 100.0:
+            t_nom_needed = t_req / (1.0 - (tolerance_percent_used / 100.0))
+        else:
+            t_nom_needed = t_req
+
+        if t_nom_needed > max(avail_thks):
+            step_thk = math.ceil(t_nom_needed / 0.5) * 0.5
+            if effective_apply_tolerance and 0.0 < tolerance_percent_used < 100.0:
+                while round(step_thk * (1.0 - (tolerance_percent_used / 100.0)), 2) < t_req:
+                    step_thk += 0.5
             avail_thks.append(step_thk)
 
         # Select standard nominal thickness based on effective tolerance check

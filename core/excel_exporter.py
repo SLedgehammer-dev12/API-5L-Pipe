@@ -5,7 +5,6 @@ Generates fully formatted, colored, print-ready .xlsx workbooks matching exact e
 
 import io
 import math
-import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -13,19 +12,7 @@ import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from core._excel_style import base_styles, styled_cell
-
-_ILLEGAL_XLSX_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
-
-
-def _safe_excel_text(value: Any) -> Any:
-    if not isinstance(value, str):
-        return value
-    cleaned = _ILLEGAL_XLSX_CHARS.sub("", value)
-    if cleaned and (cleaned[0] in _FORMULA_PREFIXES or cleaned.lstrip().startswith("=")):
-        return "'" + cleaned
-    return cleaned
+from core._excel_style import base_styles, safe_excel_text as _safe_excel_text, sanitize_workbook, styled_cell
 
 
 class ExcelExporter:
@@ -440,6 +427,7 @@ class ExcelExporter:
         c_disc.fill = fill_disclaimer
         c_disc.alignment = align_left
 
+        sanitize_workbook(wb)
         output = io.BytesIO()
         wb.save(output)
         output.seek(0)
@@ -624,6 +612,7 @@ class ExcelExporter:
             ws_f.freeze_panes = "A4"
             ws_f.auto_filter.ref = f"A3:E{f_row - 1}"
 
+        sanitize_workbook(wb)
         output = io.BytesIO()
         wb.save(output)
         output.seek(0)
@@ -945,6 +934,7 @@ class ExcelExporter:
         if checks_len > 0:
             ws.auto_filter.ref = f"A7:F{7 + checks_len}"
 
+        sanitize_workbook(wb)
         output = io.BytesIO()
         wb.save(output)
         output.seek(0)
@@ -1218,6 +1208,7 @@ class ExcelExporter:
 
         ws.freeze_panes = "A7"
 
+        sanitize_workbook(wb)
         output = io.BytesIO()
         wb.save(output)
         output.seek(0)
@@ -1606,6 +1597,7 @@ class ExcelExporter:
 
         ws.freeze_panes = "A6"
 
+        sanitize_workbook(wb)
         output = io.BytesIO()
         wb.save(output)
         output.seek(0)
@@ -2001,6 +1993,7 @@ class ExcelExporter:
 
         ws.freeze_panes = "A6"
 
+        sanitize_workbook(wb)
         output = io.BytesIO()
         wb.save(output)
         output.seek(0)
@@ -2420,6 +2413,7 @@ class ExcelExporter:
 
         ws.freeze_panes = "A6"
 
+        sanitize_workbook(wb)
         output = io.BytesIO()
         wb.save(output)
         output.seek(0)
@@ -2778,6 +2772,7 @@ class ExcelExporter:
 
         ws.freeze_panes = "A5"
 
+        sanitize_workbook(wb)
         output = io.BytesIO()
         wb.save(output)
         output.seek(0)
@@ -3174,6 +3169,7 @@ class ExcelExporter:
 
         ws.freeze_panes = "A5"
 
+        sanitize_workbook(wb)
         output = io.BytesIO()
         wb.save(output)
         output.seek(0)
@@ -3565,6 +3561,7 @@ class ExcelExporter:
 
         ws.freeze_panes = "A5"
 
+        sanitize_workbook(wb)
         output = io.BytesIO()
         wb.save(output)
         output.seek(0)
@@ -3985,6 +3982,7 @@ class ExcelExporter:
 
         ws.freeze_panes = "A5"
 
+        sanitize_workbook(wb)
         output = io.BytesIO()
         wb.save(output)
         output.seek(0)
@@ -4109,6 +4107,7 @@ class ExcelExporter:
             ws.column_dimensions[get_column_letter(idx)].width = w
         ws.freeze_panes = "A4"
 
+        sanitize_workbook(wb)
         out = io.BytesIO()
         wb.save(out)
         out.seek(0)

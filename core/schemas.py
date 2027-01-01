@@ -39,6 +39,7 @@ class PipeInput(BaseModel):
     operating_pressure_bar: Optional[float] = None
     psl_level: Optional[str] = "PSL2"
     delivery_condition: Optional[str] = "M"
+    sour_service: bool = False
 
     @field_validator("psl_level")
     @classmethod
@@ -91,7 +92,7 @@ class PipeInput(BaseModel):
 
 class CalculateRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
-    pipes: List[PipeInput] = Field(default_factory=list)
+    pipes: List[PipeInput] = Field(default_factory=list, max_length=100)
     standard_type: str = "BOTAŞ"
 
 
@@ -106,7 +107,7 @@ class ProjectInfoInput(BaseModel):
 class ExportRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
     project_info: dict = Field(default_factory=dict)
-    pipes: List[PipeInput] = Field(default_factory=list)
+    pipes: List[PipeInput] = Field(default_factory=list, max_length=100)
     lang: str = "tr"
 
 
@@ -191,7 +192,7 @@ class ExportCoatingRequest(BaseModel):
 class ReportRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
     project_info: dict = Field(default_factory=dict)
-    pipes: List[PipeInput] = Field(default_factory=list)
+    pipes: List[PipeInput] = Field(default_factory=list, max_length=100)
     lang: str = "tr"
     verification: Optional[dict] = None
 

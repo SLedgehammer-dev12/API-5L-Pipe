@@ -33,6 +33,8 @@ let activeProject = {
 
 let calculatedPipes = [];
 let selectedPipeIndex = 0;
+let schematicDirty = false;
+let testPlanDirty = false;
 let visualizer3DInstance = null;
 let lastVerification = null;
 let lastVerificationPipeIndex = null;
@@ -101,6 +103,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     } else {
         activeProject.pipes = [];
     }
+    populateProjectMetadataForm();
 
     await calculateAndRenderAll();
     loadTestPlan();
@@ -127,6 +130,11 @@ document.addEventListener("DOMContentLoaded", async () => {
 });
 
 async function checkForAppUpdates(isSilent = false) {
+    const safeGithubUrl = (u) => (
+        typeof u === "string" && /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/releases\b/.test(u.trim())
+            ? u.trim()
+            : null
+    );
     try {
         const resp = await fetch("/api/check-update");
         const data = await resp.json();
@@ -134,33 +142,45 @@ async function checkForAppUpdates(isSilent = false) {
         const statusSpan = document.getElementById("manual-update-status");
 
         if (data.update_available) {
+            const safeHtmlUrl = safeGithubUrl(data.html_url);
+            const safeWinUrl = safeGithubUrl(data.download_assets?.windows_exe);
+            const safeMacUrl = safeGithubUrl(data.download_assets?.macos_dmg);
             if (banner) {
                 document.getElementById("update-banner-version").innerText = `v${data.latest_version}`;
-                document.getElementById("update-banner-link").href = data.html_url;
-                
+                const bannerLink = document.getElementById("update-banner-link");
+                if (bannerLink && safeHtmlUrl) {
+                    bannerLink.href = safeHtmlUrl;
+                    bannerLink.rel = "noopener noreferrer";
+                }
+
                 // Set direct asset download links if available
                 const winLink = document.getElementById("update-win-download-link");
                 const macLink = document.getElementById("update-mac-download-link");
-                if (winLink && data.download_assets.windows_exe) {
-                    winLink.href = data.download_assets.windows_exe;
+                if (winLink && safeWinUrl) {
+                    winLink.href = safeWinUrl;
+                    winLink.rel = "noopener noreferrer";
                     winLink.classList.remove("hidden");
                 }
-                if (macLink && data.download_assets.macos_dmg) {
-                    macLink.href = data.download_assets.macos_dmg;
+                if (macLink && safeMacUrl) {
+                    macLink.href = safeMacUrl;
+                    macLink.rel = "noopener noreferrer";
                     macLink.classList.remove("hidden");
                 }
 
                 banner.classList.remove("hidden");
             }
             if (statusSpan) {
-                statusSpan.innerHTML = `<span class="text-emerald-700 font-bold">🎉 Yeni bir sürüm mevcut: v${data.latest_version}</span> <a href="${data.html_url}" target="_blank" class="underline text-blue-600 font-bold ml-2">İndir</a>`;
+                const dlHtml = safeHtmlUrl
+                    ? ` <a href="${esc(safeHtmlUrl)}" target="_blank" rel="noopener noreferrer" class="underline text-blue-600 font-bold ml-2">İndir</a>`
+                    : "";
+                statusSpan.innerHTML = `<span class="text-emerald-700 font-bold">🎉 Yeni bir sürüm mevcut: v${esc(data.latest_version)}</span>${dlHtml}`;
             }
             if (!isSilent) {
                 showToast(`Yeni güncelleme mevcut: v${data.latest_version}`, "info");
             }
         } else {
             if (statusSpan) {
-                statusSpan.innerHTML = `<span class="text-slate-600 font-medium">✓ Uygulamanız güncel (v${data.current_version}).</span>`;
+                statusSpan.innerHTML = `<span class="text-slate-600 font-medium">✓ Uygulamanız güncel (v${esc(data.current_version)}).</span>`;
             }
             if (!isSilent) {
                 showToast("Uygulamanız en güncel sürümdedir.", "success");
@@ -197,22 +217,24 @@ async function calculateAndRenderAll() {
             })
         });
         const res = await resp.json();
-        if (res.status === "success") {
-            calculatedPipes = res.data;
-            if (selectedPipeIndex >= calculatedPipes.length) selectedPipeIndex = 0;
-            renderKPICards(calculatedPipes[selectedPipeIndex]);
-            renderMatrixTable();
-            renderPipesManagementList();
-            render3DPipeChips();
-            renderITPPipeChips();
-            renderVerifyPipeChips();
-            if (typeof updateITPTargetPipes === "function") updateITPTargetPipes();
-            if (calculatedPipes.length > 0) {
-                updateVisualizers(calculatedPipes[selectedPipeIndex]);
-            }
+        if (!resp.ok || res.status !== "success") {
+            throw new Error(res?.detail || res?.message || `HTTP ${resp.status}`);
+        }
+        calculatedPipes = res.data;
+        if (selectedPipeIndex >= calculatedPipes.length) selectedPipeIndex = 0;
+        renderKPICards(calculatedPipes[selectedPipeIndex]);
+        renderMatrixTable();
+        renderPipesManagementList();
+        render3DPipeChips();
+        renderITPPipeChips();
+        renderVerifyPipeChips();
+        if (typeof updateITPTargetPipes === "function") updateITPTargetPipes();
+        if (calculatedPipes.length > 0) {
+            updateVisualizers(calculatedPipes[selectedPipeIndex]);
         }
     } catch (e) {
         console.error("Calculation error:", e);
+        showToast("Hesaplama hatası: " + (e?.message || "Bilinmeyen hata"), "error");
     }
 }
 
@@ -250,7 +272,11 @@ function renderKPICards(pipeData) {
     document.getElementById("kpi-dt-val").innerText = `D/t = ${p.weights_and_safety.d_over_t.toFixed(2)}`;
     document.getElementById("kpi-dt-sub").innerText = p.weights_and_safety.design_formula_asme_841_1_1;
     
-    document.getElementById("kpi-fracture-val").innerText = p.weights_and_safety.fracture_control_asme_841_1_2.includes("Annex G") ? "Annex G Zorunlu" : "Normal Emniyet";
+    const fcText = p.weights_and_safety.fracture_control_asme_841_1_2 || "";
+    const arrestJ = p.weights_and_safety.annex_g_cvn_arrest_j;
+    document.getElementById("kpi-fracture-val").innerText = fcText.includes("Annex G")
+        ? (arrestJ ? `Annex G: ≥ ${arrestJ} J` : "Annex G Zorunlu")
+        : "Normal Emniyet";
     document.getElementById("kpi-fracture-sub").innerText = `Gerilme: ${p.weights_and_safety.operating_press_over_smys_percent}`;
 }
 
@@ -318,7 +344,7 @@ function renderMatrixTable() {
         const active = isColActive(idx);
         const headerClass = active ? 'active-pipe-header' : 'bg-slate-100 hover:bg-blue-100';
         html += `
-            <td onclick="selectPipe(${idx})" class="pipe-header-cell text-center p-2 cursor-pointer ${headerClass}" title="Bu boruya odaklanmak için tıklayın">
+            <td data-pipe-selector="${idx}" onclick="selectPipe(${idx})" class="pipe-header-cell text-center p-2 cursor-pointer ${headerClass}" title="Bu boruya odaklanmak için tıklayın">
                 <div class="flex flex-col items-center justify-center">
                     ${active ? '<span class="active-col-indicator-badge mb-1">★ SEÇİLİ BORU</span>' : `<span class="text-[10px] text-slate-500 font-semibold mb-0.5">Sütun ${idx + 1}</span>`}
                     <span class="text-xs font-bold ${active ? 'text-white' : 'text-blue-700 hover:underline'}">
@@ -360,7 +386,7 @@ function renderMatrixTable() {
             const active = isColActive(idx);
             const activeHeaderClass = active ? 'active-pipe-header' : (rIdx <= 3 ? 'th-sub' : '');
             const activeColClass = active ? 'active-pipe-col' : '';
-            html += `<td onclick="selectPipe(${idx})" class="pipe-header-cell text-center px-2 py-1.5 ${activeHeaderClass} ${activeColClass}" title="3D/2D Modelde Odaklamak için Tıklayın">${hr.extractor(p)}</td>`;
+            html += `<td data-pipe-col="${idx}"${rIdx <= 3 ? ' data-header-sub="1"' : ''} onclick="selectPipe(${idx})" class="pipe-header-cell text-center px-2 py-1.5 ${activeHeaderClass} ${activeColClass}" title="3D/2D Modelde Odaklamak için Tıklayın">${hr.extractor(p)}</td>`;
         });
         html += `<td class="sticky-right bg-slate-50 text-slate-600 text-[11px] px-3 py-1 italic text-left max-w-[280px] border-l-2 border-slate-300">${hr.exp}</td>
             <td class="sticky-right-freq bg-slate-50 text-slate-600 text-[11px] px-3 py-1 italic text-left border-l-2 border-slate-300">—</td></tr>`;
@@ -408,7 +434,7 @@ function renderMatrixTable() {
         calculatedPipes.forEach((p, cIdx) => {
             const activeColClass = isColActive(cIdx) ? 'active-pipe-col font-bold' : '';
             const cell = isAsAgreed(p) ? '<span class="text-amber-600 italic">Anlaşmaya bağlı</span>' : cr.ext(p);
-            html += `<td onclick="selectPipe(${cIdx})" class="text-center font-mono text-xs px-2 py-1.5 cursor-pointer ${activeColClass}">${cell}</td>`;
+            html += `<td data-pipe-col="${cIdx}" onclick="selectPipe(${cIdx})" class="text-center font-mono text-xs px-2 py-1.5 cursor-pointer ${activeColClass}">${cell}</td>`;
         });
         html += `<td class="sticky-right bg-slate-50 text-slate-600 text-[11px] px-3 py-1 italic text-left border-l-2 border-slate-300">${getExp('chemical')}</td>
             <td class="sticky-right-freq bg-slate-50 text-indigo-700 text-[11px] px-3 py-1 italic text-left border-l-2 border-slate-300">${getFreq('chemical')}</td></tr>`;
@@ -437,7 +463,7 @@ function renderMatrixTable() {
             <td class="label-cell sticky-left text-left px-3 py-1.5 font-semibold">${mr.label}</td>`;
         calculatedPipes.forEach((p, cIdx) => {
             const activeColClass = isColActive(cIdx) ? 'active-pipe-col font-bold' : '';
-            html += `<td onclick="selectPipe(${cIdx})" class="text-center text-xs px-2 py-1.5 cursor-pointer ${activeColClass}">${mr.ext(p)}</td>`;
+            html += `<td data-pipe-col="${cIdx}" onclick="selectPipe(${cIdx})" class="text-center text-xs px-2 py-1.5 cursor-pointer ${activeColClass}">${mr.ext(p)}</td>`;
         });
         html += `<td class="sticky-right bg-slate-50 text-slate-600 text-[11px] px-3 py-1 italic text-left border-l-2 border-slate-300">${mr.exp}</td>
             <td class="sticky-right-freq bg-slate-50 text-indigo-700 text-[11px] px-3 py-1 italic text-left border-l-2 border-slate-300">${getFreq(mr.freqKey)}</td></tr>`;
@@ -463,7 +489,7 @@ function renderMatrixTable() {
             <td class="label-cell sticky-left text-left px-3 py-1.5 font-semibold">${dr.label}</td>`;
         calculatedPipes.forEach((p, cIdx) => {
             const activeColClass = isColActive(cIdx) ? 'active-pipe-col font-bold' : '';
-            html += `<td onclick="selectPipe(${cIdx})" class="text-center text-xs px-2 py-1.5 cursor-pointer ${activeColClass}">${dr.ext(p)}</td>`;
+            html += `<td data-pipe-col="${cIdx}" onclick="selectPipe(${cIdx})" class="text-center text-xs px-2 py-1.5 cursor-pointer ${activeColClass}">${dr.ext(p)}</td>`;
         });
         html += `<td class="sticky-right bg-slate-50 text-slate-600 text-[11px] px-3 py-1 italic text-left border-l-2 border-slate-300">${dr.exp}</td>
             <td class="sticky-right-freq bg-slate-50 text-indigo-700 text-[11px] px-3 py-1 italic text-left border-l-2 border-slate-300">${getFreq(dr.freqKey)}</td></tr>`;
@@ -489,7 +515,7 @@ function renderMatrixTable() {
             <td class="label-cell sticky-left text-left px-3 py-1.5 font-semibold">${tr.label}</td>`;
         calculatedPipes.forEach((p, cIdx) => {
             const activeColClass = isColActive(cIdx) ? 'active-pipe-col font-bold' : '';
-            html += `<td onclick="selectPipe(${cIdx})" class="text-center text-xs px-2 py-1.5 cursor-pointer ${activeColClass}">${tr.ext(p)}</td>`;
+            html += `<td data-pipe-col="${cIdx}" onclick="selectPipe(${cIdx})" class="text-center text-xs px-2 py-1.5 cursor-pointer ${activeColClass}">${tr.ext(p)}</td>`;
         });
         html += `<td class="sticky-right bg-slate-50 text-slate-600 text-[11px] px-3 py-1 italic text-left border-l-2 border-slate-300">${tr.exp}</td>
             <td class="sticky-right-freq bg-slate-50 text-indigo-700 text-[11px] px-3 py-1 italic text-left border-l-2 border-slate-300">${getFreq(tr.freqKey)}</td></tr>`;
@@ -508,7 +534,7 @@ function renderMatrixTable() {
             <td class="label-cell sticky-left text-left px-3 py-1.5 font-semibold">${wr.label}</td>`;
         calculatedPipes.forEach((p, cIdx) => {
             const activeColClass = isColActive(cIdx) ? 'active-pipe-col font-bold' : '';
-            html += `<td onclick="selectPipe(${cIdx})" class="text-center text-xs px-2 py-1.5 cursor-pointer ${activeColClass}">${wr.ext(p)}</td>`;
+            html += `<td data-pipe-col="${cIdx}" onclick="selectPipe(${cIdx})" class="text-center text-xs px-2 py-1.5 cursor-pointer ${activeColClass}">${wr.ext(p)}</td>`;
         });
         html += `<td class="sticky-right bg-slate-50 text-slate-600 text-[11px] px-3 py-1 italic text-left border-l-2 border-slate-300">${wr.exp}</td>
             <td class="sticky-right-freq bg-slate-50 text-indigo-700 text-[11px] px-3 py-1 italic text-left border-l-2 border-slate-300">${getFreq(wr.freqKey)}</td></tr>`;
@@ -529,7 +555,7 @@ function renderMatrixTable() {
             const activeColClass = isColActive(cIdx) ? 'active-pipe-col font-bold' : '';
             const entry = (p.test_frequency || []).find(f => f.test === testName);
             const cell = entry ? esc(entry.frequency) : '<span class="text-slate-400">—</span>';
-            html += `<td onclick="selectPipe(${cIdx})" class="text-center text-xs px-2 py-1.5 cursor-pointer ${activeColClass}">${cell}</td>`;
+            html += `<td data-pipe-col="${cIdx}" onclick="selectPipe(${cIdx})" class="text-center text-xs px-2 py-1.5 cursor-pointer ${activeColClass}">${cell}</td>`;
         });
         html += `<td class="sticky-right bg-slate-50 text-slate-600 text-[11px] px-3 py-1 italic text-left border-l-2 border-slate-300">Çap, malzeme kalitesi, PSL seviyesi ve imalat yöntemine göre şartname gereği test/numune sıklığı.</td>
             <td class="sticky-right-freq bg-slate-50 text-slate-300 text-[11px] px-3 py-1 italic text-left border-l-2 border-slate-300">—</td></tr>`;
@@ -818,6 +844,41 @@ function renderPipesManagementList() {
     list.innerHTML = html;
 }
 
+function highlightActivePipeColumn(idx) {
+    const tbody = document.getElementById("matrix-table-body");
+    if (!tbody || tbody.children.length === 0) {
+        renderMatrixTable();
+        return;
+    }
+    tbody.querySelectorAll("[data-pipe-selector]").forEach((cell) => {
+        const cIdx = Number(cell.getAttribute("data-pipe-selector"));
+        const active = cIdx === idx;
+        cell.classList.toggle("active-pipe-header", active);
+        cell.classList.toggle("bg-slate-100", !active);
+        cell.classList.toggle("hover:bg-blue-100", !active);
+        cell.innerHTML = `<div class="flex flex-col items-center justify-center">${
+            active
+                ? '<span class="active-col-indicator-badge mb-1">★ SEÇİLİ BORU</span>'
+                : `<span class="text-[10px] text-slate-500 font-semibold mb-0.5">Sütun ${cIdx + 1}</span>`
+        }<span class="text-xs font-bold ${active ? "text-white" : "text-blue-700 hover:underline"}">${
+            active ? `Boru ${cIdx + 1}` : "Odaklan ➔"
+        }</span></div>`;
+    });
+    tbody.querySelectorAll("[data-pipe-col]").forEach((cell) => {
+        const cIdx = Number(cell.getAttribute("data-pipe-col"));
+        const active = cIdx === idx;
+        cell.classList.toggle("active-pipe-col", active);
+        if (cell.classList.contains("pipe-header-cell")) {
+            cell.classList.toggle("active-pipe-header", active);
+            if (cell.hasAttribute("data-header-sub")) {
+                cell.classList.toggle("th-sub", !active);
+            }
+        } else {
+            cell.classList.toggle("font-bold", active);
+        }
+    });
+}
+
 function selectPipe(idx) {
     if (idx < 0 || idx >= calculatedPipes.length) return;
     selectedPipeIndex = idx;
@@ -832,7 +893,7 @@ function selectPipe(idx) {
         if (placeholder) placeholder.classList.remove("hidden");
         showToast("Boru değişti — doğrulama sıfırlandı, lütfen yeniden doğrulayın.", "info");
     }
-    renderMatrixTable();
+    highlightActivePipeColumn(idx);
     renderPipesManagementList();
     render3DPipeChips();
     renderITPPipeChips();
@@ -880,8 +941,14 @@ function deletePipe(idx) {
     showToast("Boru silindi.", "info");
 }
 
-function updateVisualizers(pipeData) {
+function updateVisualizers(pipeData, force = false) {
     if (!pipeData) return;
+    const isSchematicActive = !document.getElementById("schematic-tab")?.classList.contains("hidden");
+    if (!force && !isSchematicActive) {
+        schematicDirty = true;
+        return;
+    }
+    schematicDirty = false;
     PipeVisualizer2D.render("viewport-2d", pipeData);
     if (visualizer3DInstance) {
         visualizer3DInstance.renderPipe(pipeData);
@@ -2936,6 +3003,7 @@ function setupEventListeners() {
                 showToast("Dışa aktarmak için en az bir boru bulunmalıdır!", "error");
                 return;
             }
+            const origHtml = btnExcel.innerHTML;
             btnExcel.disabled = true;
             btnExcel.innerHTML = "Excel Hazırlanıyor...";
             try {
@@ -2948,6 +3016,7 @@ function setupEventListeners() {
                         lang: currentLang
                     })
                 });
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
                 const blob = await resp.blob();
                 const url = window.URL.createObjectURL(blob);
                 const a = document.createElement("a");
@@ -2962,10 +3031,7 @@ function setupEventListeners() {
                 showToast("Excel oluşturulurken hata oluştu!", "error");
             } finally {
                 btnExcel.disabled = false;
-                btnExcel.innerHTML = `
-                    <svg class="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>
-                    Excel (.xlsx) Olarak İndir
-                `;
+                btnExcel.innerHTML = origHtml;
             }
         });
     }
@@ -2994,11 +3060,14 @@ function setupEventListeners() {
                 try {
                     const loaded = await ProjectStorage.readProjectJSONFile(file);
                     activeProject = loaded;
+                    populateProjectMetadataForm();
                     ProjectStorage.saveToLocalStorage(activeProject);
                     await calculateAndRenderAll();
                     showToast("Proje başarıyla yüklendi!", "success");
                 } catch (err) {
                     showToast(err.message, "error");
+                } finally {
+                    e.target.value = "";
                 }
             }
         });
@@ -3139,8 +3208,65 @@ function setupEventListeners() {
         });
     }
 
-    // Keyboard Arrow Navigation for Pipe Columns
+    // Keyboard Arrow Navigation & Escape-to-Close for Modals
+    const btnDownloadMtcTpl = document.getElementById("btn-download-mtc-template");
+    if (btnDownloadMtcTpl) {
+        btnDownloadMtcTpl.addEventListener("click", () => {
+            window.location.href = "/api/verify-batch/template";
+        });
+    }
+    const btnRunMtcBatch = document.getElementById("btn-run-mtc-batch");
+    if (btnRunMtcBatch) {
+        btnRunMtcBatch.addEventListener("click", async () => {
+            const fileEl = document.getElementById("mtc-batch-file-input");
+            const file = fileEl?.files?.[0];
+            if (!file) {
+                showToast("Lütfen önce bir .xlsx veya .csv MTC dosyası seçin.", "warning");
+                return;
+            }
+            const selectedPipe = activeProject.pipes[selectedPipeIndex] || activeProject.pipes[0];
+            if (!selectedPipe) {
+                showToast("Doğrulama için önce bir boru sütunu ekleyin!", "error");
+                return;
+            }
+            btnRunMtcBatch.disabled = true;
+            try {
+                const fd = new FormData();
+                fd.append("file", file);
+                fd.append("pipe_config_json", JSON.stringify(selectedPipe));
+                const resp = await fetch("/api/verify-batch", {
+                    method: "POST",
+                    headers: { "X-CSRF-Token": getCsrfToken() },
+                    body: fd
+                });
+                const res = await resp.json();
+                if (!resp.ok || res.status !== "success") {
+                    throw new Error(res?.message || res?.detail || `HTTP ${resp.status}`);
+                }
+                lastBatchMTCResult = res.batch;
+                renderBatchMTCResults(res.batch);
+                showToast(`${res.batch.total_rows} döküm/boru satırı doğrulandı.`, "success");
+            } catch (err) {
+                showToast("Toplu MTC hatası: " + (err?.message || "Bilinmeyen hata"), "error");
+            } finally {
+                btnRunMtcBatch.disabled = false;
+            }
+        });
+    }
+
     document.addEventListener("keydown", (e) => {
+        const openModals = document.querySelectorAll(".fixed.inset-0:not(.hidden)");
+        if (e.key === "Escape" && openModals.length > 0) {
+            openModals.forEach((m) => {
+                if (m.id === "itp-info-modal" && typeof closeItpInfoModal === "function") {
+                    closeItpInfoModal();
+                } else {
+                    m.classList.add("hidden");
+                }
+            });
+            return;
+        }
+        if (openModals.length > 0) return;
         if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
         if (e.key === "ArrowRight") {
             selectNextPipe();
@@ -3148,6 +3274,57 @@ function setupEventListeners() {
             selectPrevPipe();
         }
     });
+}
+
+let lastBatchMTCResult = null;
+
+function renderBatchMTCResults(batch) {
+    const panel = document.getElementById("mtc-batch-results-panel");
+    const summary = document.getElementById("mtc-batch-summary");
+    const tbody = document.getElementById("mtc-batch-table-body");
+    if (!panel || !summary || !tbody || !batch) return;
+
+    const lotBadge = batch.lot_status === "ACCEPTED"
+        ? "bg-emerald-100 text-emerald-800"
+        : (batch.lot_status === "REJECTED" ? "bg-red-100 text-red-800" : "bg-slate-100 text-slate-700");
+    summary.innerHTML = `
+        <span class="px-2.5 py-1 rounded-full ${lotBadge}">LOT: ${esc(batch.lot_status)}</span>
+        <span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-800">Toplam: ${Number(batch.total_rows || 0)}</span>
+        <span class="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700">Kabul: ${Number(batch.accepted_count || 0)}</span>
+        <span class="px-2.5 py-1 rounded-full bg-red-50 text-red-700">Red: ${Number(batch.rejected_count || 0)}</span>
+        ${batch.error_count ? `<span class="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800">Hata: ${Number(batch.error_count)}</span>` : ""}
+    `;
+
+    tbody.innerHTML = (batch.rows || []).map((r, i) => {
+        const stCls = r.overall_status === "ACCEPTED"
+            ? "text-emerald-700 bg-emerald-50"
+            : (r.overall_status === "REJECTED" ? "text-red-700 bg-red-50" : "text-amber-700 bg-amber-50");
+        const fails = r.overall_status === "ERROR"
+            ? esc(r.error_message || "Geçersiz satır")
+            : ((r.failed_parameters || []).length > 0 ? esc(r.failed_parameters.join(", ")) : "—");
+        const btn = r.verification
+            ? `<button type="button" onclick="inspectBatchMTCRow(${i})" class="px-2 py-0.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded font-semibold">İncele</button>`
+            : "—";
+        return `<tr>
+            <td class="px-2.5 py-1.5 text-slate-500">${Number(r.row_index)}</td>
+            <td class="px-2.5 py-1.5 font-mono font-semibold">${esc(r.heat_number)}</td>
+            <td class="px-2.5 py-1.5 font-mono">${esc(r.pipe_no)}</td>
+            <td class="px-2.5 py-1.5 text-center"><span class="px-2 py-0.5 rounded font-bold ${stCls}">${esc(r.overall_status)}</span></td>
+            <td class="px-2.5 py-1.5 text-center">${Number(r.passed_count || 0)} / ${Number(r.failed_count || 0)}</td>
+            <td class="px-2.5 py-1.5 text-slate-600">${fails}</td>
+            <td class="px-2.5 py-1.5 text-center">${btn}</td>
+        </tr>`;
+    }).join("");
+    panel.classList.remove("hidden");
+}
+
+function inspectBatchMTCRow(idx) {
+    const row = lastBatchMTCResult?.rows?.[idx];
+    if (!row || !row.verification) return;
+    lastVerification = row.verification;
+    lastVerificationPipeIndex = (selectedPipeIndex >= 0 && selectedPipeIndex < activeProject.pipes.length) ? selectedPipeIndex : 0;
+    renderVerificationResult(row.verification);
+    document.getElementById("verification-results-panel")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 async function exportMatrixPdf() {
@@ -4186,23 +4363,35 @@ async function exportVerificationExcel() {
     }
 }
 
+const PROJECT_METADATA_FIELD_MAP = {
+    "meta-project-name": "project_name",
+    "meta-project-no": "project_no",
+    "meta-line-name": "line_name",
+    "meta-client": "client",
+    "meta-prepared": "prepared_by",
+    "meta-checked": "checked_by",
+    "meta-revision": "revision",
+    "meta-date": "revision_date",
+    "meta-heat-number": "heat_number",
+    "meta-cert-number": "certificate_number",
+    "meta-quantity": "quantity",
+    "meta-order-number": "purchase_order_number",
+    "meta-inspection-company": "inspection_company"
+};
+
+function populateProjectMetadataForm() {
+    const info = (activeProject && activeProject.project_info) ? activeProject.project_info : {};
+    for (const [id, key] of Object.entries(PROJECT_METADATA_FIELD_MAP)) {
+        const el = document.getElementById(id);
+        if (el) {
+            el.value = (info[key] !== undefined && info[key] !== null) ? String(info[key]) : "";
+        }
+    }
+}
+
 function saveProjectMetadata() {
-    const map = {
-        "meta-project-name": "project_name",
-        "meta-project-no": "project_no",
-        "meta-line-name": "line_name",
-        "meta-client": "client",
-        "meta-prepared": "prepared_by",
-        "meta-checked": "checked_by",
-        "meta-revision": "revision",
-        "meta-date": "revision_date",
-        "meta-heat-number": "heat_number",
-        "meta-cert-number": "certificate_number",
-        "meta-quantity": "quantity",
-        "meta-order-number": "purchase_order_number",
-        "meta-inspection-company": "inspection_company"
-    };
-    for (const [id, key] of Object.entries(map)) {
+    if (!activeProject.project_info) activeProject.project_info = {};
+    for (const [id, key] of Object.entries(PROJECT_METADATA_FIELD_MAP)) {
         const el = document.getElementById(id);
         if (el) activeProject.project_info[key] = el.value;
     }
@@ -4210,10 +4399,16 @@ function saveProjectMetadata() {
     showToast("Proje ve revizyon bilgileri kaydedildi!", "success");
 }
 
-async function loadTestPlan() {
+async function loadTestPlan(force = false) {
     const panel = document.getElementById("test-plan-panel");
     if (!panel) return;
     renderITPPipeChips();
+    const isVerifyActive = !document.getElementById("verify-tab")?.classList.contains("hidden");
+    if (!force && !isVerifyActive) {
+        testPlanDirty = true;
+        return;
+    }
+    testPlanDirty = false;
 
     const pipe = (activeProject.pipes && activeProject.pipes.length > 0)
         ? (activeProject.pipes[selectedPipeIndex] || activeProject.pipes[0])
@@ -4298,7 +4493,13 @@ let currentItpModalState = {
     viewMode: '2d'
 };
 
+let specimen3DInitTimer = null;
+
 function switchItpSpecimenView(mode) {
+    if (specimen3DInitTimer) {
+        clearTimeout(specimen3DInitTimer);
+        specimen3DInitTimer = null;
+    }
     currentItpModalState.viewMode = mode;
     const btn2d = document.getElementById("itp-btn-view-2d");
     const btn3d = document.getElementById("itp-btn-view-3d");
@@ -4328,7 +4529,10 @@ function switchItpSpecimenView(mode) {
         body.innerHTML = `
             <div id="specimen-3d-viewport" class="w-full h-[440px] rounded-xl overflow-hidden shadow-inner border border-slate-700/80 bg-slate-950 relative"></div>
         `;
-        setTimeout(() => {
+        specimen3DInitTimer = setTimeout(() => {
+            specimen3DInitTimer = null;
+            const modal = document.getElementById("itp-info-modal");
+            if (!modal || modal.classList.contains("hidden")) return;
             const vp = document.getElementById("specimen-3d-viewport");
             if (vp && typeof SpecimenVisualizer3D !== 'undefined') {
                 if (window._specimenVisualizer3D) {
@@ -4378,6 +4582,10 @@ function openItpInfoModal(type, idx, preferredView) {
 }
 
 function closeItpInfoModal() {
+    if (specimen3DInitTimer) {
+        clearTimeout(specimen3DInitTimer);
+        specimen3DInitTimer = null;
+    }
     if (window._specimenVisualizer3D) {
         window._specimenVisualizer3D.dispose();
         window._specimenVisualizer3D = null;
@@ -4789,7 +4997,11 @@ async function clearGeminiApiKey() {
     }
 }
 
-window.onLanguageChanged = () => {
+window.onLanguageChanged = (lang) => {
+    if (activeProject && activeProject.project_info) {
+        activeProject.project_info.language = lang || currentLang;
+    }
+    if (calculatedPipes.length > 0) renderMatrixTable();
     if (currentOCRStatus) renderOCRStatusPill(currentOCRStatus);
 };
 
@@ -4911,7 +5123,7 @@ function setupITPAuditUI() {
     }
 
     if (btnAddPipe) {
-        btnAddPipe.addEventListener("click", () => {
+        btnAddPipe.addEventListener("click", async () => {
             if (!currentITPEffectiveConfig) {
                 showToast("Algılanan boru parametresi bulunamadı.", "warning");
                 return;
@@ -4932,15 +5144,18 @@ function setupITPAuditUI() {
             if (!activeProject.pipes) activeProject.pipes = [];
             activeProject.pipes.push(newPipe);
 
-            if (typeof renderProjectPipes === "function") renderProjectPipes();
-            if (typeof updatePipeTabs === "function") updatePipeTabs();
-            if (typeof renderITPPipeChips === "function") renderITPPipeChips();
-            if (typeof updateITPTargetPipes === "function") updateITPTargetPipes();
-            if (typeof ProjectStorage !== "undefined" && ProjectStorage.saveToLocalStorage) {
-                ProjectStorage.saveToLocalStorage(activeProject);
+            btnAddPipe.disabled = true;
+            try {
+                if (typeof ProjectStorage !== "undefined" && ProjectStorage.saveToLocalStorage) {
+                    ProjectStorage.saveToLocalStorage(activeProject);
+                }
+                await calculateAndRenderAll();
+                if (typeof renderITPPipeChips === "function") renderITPPipeChips();
+                if (typeof updateITPTargetPipes === "function") updateITPTargetPipes();
+                showToast(`✓ '${newPipe.diameter_inch} x ${newPipe.wall_thickness_mm} mm ${newPipe.material_grade} ${newPipe.manufacturing_process}' projenize eklendi!`, "success");
+            } finally {
+                btnAddPipe.disabled = false;
             }
-
-            showToast(`✓ '${newPipe.diameter_inch} x ${newPipe.wall_thickness_mm} mm ${newPipe.material_grade} ${newPipe.manufacturing_process}' projenize eklendi!`, "success");
         });
     }
 
@@ -5286,6 +5501,9 @@ async function startITPAudit(file = null, useDemo = false) {
 
         const resp = await fetch("/api/itp/upload-and-audit", {
             method: "POST",
+            headers: {
+                "X-CSRF-Token": getCsrfToken()
+            },
             body: formData,
             signal: controller.signal
         });

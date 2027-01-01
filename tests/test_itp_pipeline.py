@@ -151,6 +151,7 @@ class TestITPPipelineStep1A(unittest.TestCase):
             "/api/itp/upload-and-audit",
             files={"file": ("TESLIM_PROGRAMI.pdf", sched_pdf, "application/pdf")},
             data={"pipe_config_json": "{}"},
+            headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN},
         )
         self.assertEqual(resp.status_code, 200)
         body = resp.json()
@@ -197,6 +198,7 @@ class TestITPPipelineStep1A(unittest.TestCase):
             "/api/itp/upload-and-audit",
             files={"file": ("BOTAS_8in_X42_ERW_ITP.pdf", erw_pdf, "application/pdf")},
             data={"pipe_config_json": "{}"},
+            headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN},
         )
         self.assertEqual(resp_erw.status_code, 200)
         erw_json = resp_erw.json()
@@ -224,6 +226,7 @@ class TestITPPipelineStep1A(unittest.TestCase):
             "/api/itp/upload-and-audit",
             files={"file": ("42in_3LPE_Coating_Only_ITP.pdf", coating_pdf, "application/pdf")},
             data={"pipe_config_json": "{}"},
+            headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN},
         )
         self.assertEqual(resp_coat.status_code, 200)
         coat_json = resp_coat.json()
@@ -237,6 +240,7 @@ class TestITPPipelineStep1A(unittest.TestCase):
             "/api/itp/upload-and-audit",
             files={"file": ("test.pdf", erw_pdf, "application/pdf")},
             data={"pipe_config_json": "[]"},
+            headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN},
         )
         self.assertEqual(bad_cfg.status_code, 400)
 
@@ -358,6 +362,7 @@ class TestITPPipelineStep1A(unittest.TestCase):
             "/api/itp/upload-and-audit",
             files={"file": ("fake.pdf", b"NOT A PDF CONTENT", "application/pdf")},
             data={"pipe_config_json": "{}"},
+            headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN},
         )
         self.assertEqual(r_bad_pdf.status_code, 400)
 
@@ -365,6 +370,7 @@ class TestITPPipelineStep1A(unittest.TestCase):
             "/api/itp/upload-and-audit",
             files={"file": ("fake.png", b"<html>alert(1)</html>", "image/png")},
             data={"pipe_config_json": "{}"},
+            headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN},
         )
         self.assertEqual(r_bad_png.status_code, 400)
 
@@ -373,6 +379,7 @@ class TestITPPipelineStep1A(unittest.TestCase):
                 "/api/itp/upload-and-audit",
                 files={"file": ("big.pdf", b"%PDF-1.4\n" + b"A" * 512, "application/pdf")},
                 data={"pipe_config_json": "{}"},
+                headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN},
             )
             self.assertEqual(r_big.status_code, 413)
 
@@ -625,7 +632,11 @@ class TestITPPipelineStep1A(unittest.TestCase):
 
     def test_phase1_fail_closed_security_and_hybrid_pdf(self):
         # 1. file is None without use_demo=True -> 400 empty_file
-        r_missing = self.client.post("/api/itp/upload-and-audit", data={"pipe_config_json": "{}"})
+        r_missing = self.client.post(
+            "/api/itp/upload-and-audit",
+            data={"pipe_config_json": "{}"},
+            headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN},
+        )
         self.assertEqual(r_missing.status_code, 400)
         self.assertEqual(r_missing.json()["error_code"], "empty_file")
 
@@ -635,6 +646,7 @@ class TestITPPipelineStep1A(unittest.TestCase):
             "/api/itp/upload-and-audit",
             files={"file": ("corrupt.png", fake_png, "image/png")},
             data={"pipe_config_json": "{}"},
+            headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN},
         )
         self.assertEqual(r_corrupt_img.status_code, 200)
         body_img = r_corrupt_img.json()
@@ -657,6 +669,7 @@ class TestITPPipelineStep1A(unittest.TestCase):
             "/api/itp/upload-and-audit",
             files={"file": ("locked.pdf", enc_bytes, "application/pdf")},
             data={"pipe_config_json": "{}"},
+            headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN},
         )
         self.assertEqual(r_enc.status_code, 200)
         body_enc = r_enc.json()
@@ -754,6 +767,7 @@ class TestITPPipelineStep1A(unittest.TestCase):
                 )
             },
             data={"pipe_config_json": "{}"},
+            headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN},
         )
         self.assertEqual(r_xlsx.status_code, 200)
         body_xlsx = r_xlsx.json()
@@ -771,6 +785,7 @@ class TestITPPipelineStep1A(unittest.TestCase):
             "/api/itp/upload-and-audit",
             files={"file": ("macro.xlsx", bad_zip_buf.getvalue(), "application/zip")},
             data={"pipe_config_json": "{}"},
+            headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN},
         )
         self.assertEqual(r_bad_xlsx.status_code, 200)
         self.assertEqual(r_bad_xlsx.json()["error_code"], "corrupt_spreadsheet")
@@ -1062,6 +1077,132 @@ class TestITPPipelineStep1A(unittest.TestCase):
         html = self.client.get("/").text
         self.assertIn('id="itp-coating-standard-select"', html)
         self.assertIn('id="itp-override-coating-standard"', html)
+
+    def test_phase7_weld_height_peaking_and_erw_flash_false_rejections(self):
+        from core.itp_audit_engine import ITPAuditEngine
+
+        sawh_cfg = {
+            "diameter_inch": '48"',
+            "diameter_mm": 1219.0,
+            "wall_thickness_mm": 14.30,
+            "material_grade": "X65",
+            "manufacturing_process": "SAWH",
+            "psl_level": "PSL2",
+            "standard_type": "BOTAŞ",
+        }
+        res_ok = {
+            r["test_key"]: r["status"]
+            for r in ITPAuditEngine.audit_itp([
+                {"test_name": "Kaynak Dikiş Yüksekliği", "test_frequency": "Her boru (%100)", "acceptance_criteria": "t > 13 mm için İç ≤ 2.625 mm, Dış ≤ 3.375 mm"},
+                {"test_name": "Boru Ucu Tepeleşme (Peaking)", "test_frequency": "Her boru (%100)", "acceptance_criteria": "200 mm mastar ile tepeleşme ≤ 3.2 mm"},
+            ], sawh_cfg)["audit_rows"]
+        }
+        self.assertIn(res_ok["weld_geometry_offset_height"], ("COMPLIANT", "MORE_STRINGENT"))
+        self.assertIn(res_ok["dimensional_peaking_offset"], ("COMPLIANT", "MORE_STRINGENT"))
+
+        res_bad = {
+            r["test_key"]: r["status"]
+            for r in ITPAuditEngine.audit_itp([
+                {"test_name": "Kaynak Dikiş Yüksekliği", "test_frequency": "Her boru (%100)", "acceptance_criteria": "Dış ≤ 5.0 mm"},
+                {"test_name": "Boru Ucu Tepeleşme (Peaking)", "test_frequency": "Her boru (%100)", "acceptance_criteria": "tepeleşme ≤ 4.5 mm"},
+            ], sawh_cfg)["audit_rows"]
+        }
+        self.assertEqual(res_bad["weld_geometry_offset_height"], "NON_COMPLIANT")
+        self.assertEqual(res_bad["dimensional_peaking_offset"], "NON_COMPLIANT")
+
+        erw_cfg = {
+            "diameter_inch": '16"',
+            "diameter_mm": 406.4,
+            "wall_thickness_mm": 10.0,
+            "material_grade": "X65",
+            "manufacturing_process": "ERW",
+            "psl_level": "PSL2",
+            "standard_type": "API 5L",
+        }
+        erw_ok = {
+            r["test_key"]: r["status"]
+            for r in ITPAuditEngine.audit_itp([
+                {"test_name": "ERW Çapak Alma (Flash Trim)", "test_frequency": "Her boru (%100)", "acceptance_criteria": "İç çapak ≤ 0.5 mm, oyuk ≤ 0.15 mm"},
+            ], erw_cfg)["audit_rows"]
+        }
+        self.assertIn(erw_ok["erw_flash_trim_weld"], ("COMPLIANT", "MORE_STRINGENT"))
+
+        erw_bad_flash = {
+            r["test_key"]: r["status"]
+            for r in ITPAuditEngine.audit_itp([
+                {"test_name": "ERW Çapak Alma (Flash Trim)", "test_frequency": "Her boru (%100)", "acceptance_criteria": "İç çapak ≤ 1.5 mm"},
+            ], erw_cfg)["audit_rows"]
+        }
+        self.assertEqual(erw_bad_flash["erw_flash_trim_weld"], "NON_COMPLIANT")
+
+        erw_bad_groove = {
+            r["test_key"]: r["status"]
+            for r in ITPAuditEngine.audit_itp([
+                {"test_name": "ERW Çapak Alma (Flash Trim)", "test_frequency": "Her boru (%100)", "acceptance_criteria": "İç çapak ≤ 0.5 mm, oyuk ≤ 0.5 mm"},
+            ], erw_cfg)["audit_rows"]
+        }
+        self.assertEqual(erw_bad_groove["erw_flash_trim_weld"], "NON_COMPLIANT")
+
+    def test_upload_csrf_and_excel_formula_injection_protection(self):
+        from core.excel_exporter import ExcelExporter
+        from core.pipe_qaqc_engine import PipeQAQCEngine
+
+        r_no_csrf = self.client.post("/api/itp/upload-and-audit", data={"use_demo": "true"})
+        self.assertEqual(r_no_csrf.status_code, 403)
+
+        r_bad_origin = self.client.post(
+            "/api/itp/upload-and-audit",
+            data={"use_demo": "true"},
+            headers={"X-CSRF-Token": app_module._APP_CSRF_TOKEN, "Origin": "https://evil.example"},
+        )
+        self.assertEqual(r_bad_origin.status_code, 403)
+
+        pipe_res = PipeQAQCEngine.calculate_pipe_qc(
+            diameter_inch='48"',
+            diameter_mm=1219.0,
+            wall_thickness_mm=14.30,
+            material_grade="X65",
+            manufacturing_process="SAWH",
+            standard_type="BOTAŞ",
+        )
+        pipe_res["input_summary"]["diameter_inch"] = "=CMD|' /C calc'!A0"
+        pipe_res["input_summary"]["manufacturing_process"] = "+1+1"
+        matrix_buf = ExcelExporter.export_matrix_to_excel(
+            project_info={"project_name": "Safe", "project_no": "P-1"},
+            pipes_data=[pipe_res],
+        )
+        wb_m = openpyxl.load_workbook(matrix_buf, data_only=False)
+        flat_m = [c.value for ws in wb_m.worksheets for row in ws.iter_rows() for c in row if isinstance(c.value, str)]
+        self.assertIn("'=CMD|' /C calc'!A0", flat_m)
+        self.assertIn("'+1+1", flat_m)
+        self.assertFalse(any(v.startswith(("=", "+1+1")) for v in flat_m))
+
+        ver_buf = ExcelExporter.export_verification_report(
+            project_info={"project_name": "Safe"},
+            verification_data={
+                "pipe_summary": {"diameter_inch": '48"', "material_grade": "X65"},
+                "overall_status": "ACCEPTED",
+                "passed_count": 1,
+                "total_applicable": 1,
+                "checks_count": 1,
+                "failed_count": 0,
+                "checks": [
+                    {
+                        "category": "Kimyasal",
+                        "parameter": "Not",
+                        "actual_value": "@SUM(A1:A2)",
+                        "required_limit": "=1+2",
+                        "status": "PASS",
+                        "notes": "+cmd",
+                    }
+                ],
+            },
+        )
+        wb_v = openpyxl.load_workbook(ver_buf, data_only=False)
+        flat_v = [c.value for ws in wb_v.worksheets for row in ws.iter_rows() for c in row if isinstance(c.value, str)]
+        self.assertIn("'@SUM(A1:A2)", flat_v)
+        self.assertIn("'=1+2", flat_v)
+        self.assertIn("'+cmd", flat_v)
 
 
 if __name__ == "__main__":

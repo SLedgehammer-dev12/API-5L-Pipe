@@ -87,7 +87,8 @@
                     {% for p in pipes %}
                     <td class="th-sub font-bold">{{ p.input_summary.diameter_inch }}</td>
                     {% endfor %}
-                
+                <td class="text-center text-indigo-800 freq-col">{{ freqcell(none) }}</td>
+                </tr>
                 <!-- Diameter Mm -->
                 <tr>
                     <td colspan="4" class="th-main font-bold">ÇAP (mm)</td>
@@ -311,8 +312,7 @@
             </tbody>
         </table>
     </div>
-                <td class="text-center text-indigo-800 freq-col">{{ freqcell(none) }}</td>
-                </tr><!-- API 5L Inspection & Test Plan (Sampling Info) -->
+    <!-- API 5L Inspection & Test Plan (Sampling Info) -->
     {% if test_plan %}
     <div class="mb-6">
         <h3 class="text-sm font-black text-slate-900 uppercase border-b-2 border-slate-800 pb-1 mb-3">

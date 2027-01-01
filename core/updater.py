@@ -6,8 +6,9 @@ Queries GitHub Releases API to detect new versions and provide download links.
 import logging
 import re
 import ssl
+import urllib.parse
 import urllib.request
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import httpx
 
@@ -17,6 +18,19 @@ log = logging.getLogger(__name__)
 
 GITHUB_REPO = "SLedgehammer-dev12/API-5L-Pipe"
 GITHUB_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+_SEMVER_TAG_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)?$")
+
+
+def _safe_github_release_url(url: Optional[str]) -> Optional[str]:
+    if not isinstance(url, str) or not url.strip():
+        return None
+    cleaned = url.strip()
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.scheme != "https" or (parsed.hostname or "").lower() != "github.com":
+        return None
+    if not parsed.path.startswith(f"/{GITHUB_REPO}/releases"):
+        return None
+    return cleaned
 
 # Use the operating system trust store (Windows cert store / macOS keychain) in addition
 # to the bundled certifi roots. This makes httpx honor corporate / proxy / antivirus CAs
@@ -101,34 +115,40 @@ async def check_for_updates() -> Dict[str, Any]:
             
             if resp.status_code == 200:
                 data = resp.json()
-                tag_name = data.get("tag_name", "").strip()
+                tag_name = str(data.get("tag_name", "")).strip()
                 latest_clean = tag_name.lstrip("vV")
-                
-                result["latest_version"] = latest_clean
-                result["release_name"] = data.get("name", tag_name)
-                result["release_notes"] = data.get("body", "")
-                result["html_url"] = data.get("html_url", result["html_url"])
-                result["published_at"] = data.get("published_at", "")
 
-                # Extract download asset URLs
-                assets = data.get("assets", [])
-                for asset in assets:
-                    name = asset.get("name", "").lower()
-                    download_url = asset.get("browser_download_url")
-                    if "windows" in name or name.endswith(".exe"):
-                        result["download_assets"]["windows_exe"] = download_url
-                    elif "macos" in name or name.endswith(".dmg"):
-                        result["download_assets"]["macos_dmg"] = download_url
-
-                # Compare versions
-                if is_newer_version(__version__, latest_clean):
-                    result["update_available"] = True
-                    result["status"] = "update_available"
-                    result["message"] = f"Yeni sürüm mevcut: v{latest_clean}"
+                if not _SEMVER_TAG_RE.match(latest_clean):
+                    result["status"] = "server_error"
+                    result["message"] = "Geçersiz sürüm etiketi alındı."
                 else:
-                    result["update_available"] = False
-                    result["status"] = "up_to_date"
-                    result["message"] = f"v{__version__} en güncel sürümdür."
+                    result["latest_version"] = latest_clean
+                    result["release_name"] = data.get("name", tag_name)
+                    result["release_notes"] = data.get("body", "")
+                    result["html_url"] = _safe_github_release_url(data.get("html_url")) or result["html_url"]
+                    result["published_at"] = data.get("published_at", "")
+
+                    # Extract download asset URLs
+                    assets = data.get("assets", [])
+                    for asset in assets:
+                        name = asset.get("name", "").lower()
+                        download_url = _safe_github_release_url(asset.get("browser_download_url"))
+                        if not download_url:
+                            continue
+                        if "windows" in name or name.endswith(".exe"):
+                            result["download_assets"]["windows_exe"] = download_url
+                        elif "macos" in name or name.endswith(".dmg"):
+                            result["download_assets"]["macos_dmg"] = download_url
+
+                    # Compare versions
+                    if is_newer_version(__version__, latest_clean):
+                        result["update_available"] = True
+                        result["status"] = "update_available"
+                        result["message"] = f"Yeni sürüm mevcut: v{latest_clean}"
+                    else:
+                        result["update_available"] = False
+                        result["status"] = "up_to_date"
+                        result["message"] = f"v{__version__} en güncel sürümdür."
             elif resp.status_code == 404:
                 result["status"] = "no_releases"
                 result["message"] = "Henüz yayınlanmış bir sürüm bulunamadı."

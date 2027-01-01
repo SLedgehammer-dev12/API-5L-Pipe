@@ -97,9 +97,9 @@ class SpecimenVisualizer3D {
         this.scene.add(rimLight);
 
         // Grid floor
-        const grid = new THREE.GridHelper(90, 30, 0x334155, 0x1e293b);
-        grid.position.y = -12;
-        this.scene.add(grid);
+        this.gridHelper = new THREE.GridHelper(90, 30, 0x334155, 0x1e293b);
+        this.gridHelper.position.y = -12;
+        this.scene.add(this.gridHelper);
 
         // Add Floating UI Overlay
         this.buildOverlayUI();
@@ -1586,7 +1586,7 @@ class SpecimenVisualizer3D {
     disposeGroup(group) {
         if (!group) return;
         group.traverse((obj) => {
-            if (obj.isMesh) {
+            if (obj.isMesh || obj.isLine || obj.isLineSegments) {
                 if (obj.geometry) obj.geometry.dispose();
                 if (obj.material) {
                     if (Array.isArray(obj.material)) {
@@ -1612,7 +1612,27 @@ class SpecimenVisualizer3D {
             this.currentMeshGroup = null;
         }
 
+        if (this.gridHelper) {
+            if (this.gridHelper.geometry) this.gridHelper.geometry.dispose();
+            if (this.gridHelper.material) {
+                if (Array.isArray(this.gridHelper.material)) {
+                    this.gridHelper.material.forEach(m => m.dispose());
+                } else {
+                    this.gridHelper.material.dispose();
+                }
+            }
+            if (this.scene) this.scene.remove(this.gridHelper);
+            this.gridHelper = null;
+        }
+
+        if (this.controls && typeof this.controls.dispose === 'function') {
+            this.controls.dispose();
+        }
+
         if (this.renderer) {
+            if (typeof this.renderer.forceContextLoss === 'function') {
+                this.renderer.forceContextLoss();
+            }
             this.renderer.dispose();
             if (this.renderer.domElement && this.renderer.domElement.parentNode) {
                 this.renderer.domElement.parentNode.removeChild(this.renderer.domElement);

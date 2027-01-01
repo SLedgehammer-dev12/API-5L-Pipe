@@ -167,6 +167,16 @@ let currentLang = "tr";
 function setLanguage(lang) {
     if (I18N_DICTIONARY[lang]) {
         currentLang = lang;
+        document.documentElement.lang = lang;
+        ["tr", "en"].forEach(code => {
+            const btn = document.getElementById(`btn-lang-${code}`);
+            if (!btn) return;
+            const active = code === lang;
+            btn.setAttribute("aria-pressed", active ? "true" : "false");
+            btn.classList.toggle("bg-blue-600", active);
+            btn.classList.toggle("text-white", active);
+            btn.classList.toggle("text-slate-300", !active);
+        });
         document.querySelectorAll("[data-i18n]").forEach(el => {
             const key = el.getAttribute("data-i18n");
             if (I18N_DICTIONARY[lang][key]) {

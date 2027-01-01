@@ -70,6 +70,24 @@ app = FastAPI(
     version=__version__
 )
 
+
+@app.exception_handler(ValueError)
+async def value_error_exception_handler(request: Request, exc: ValueError):
+    return JSONResponse(status_code=400, content={"status": "error", "detail": str(exc)})
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+    )
+    return response
+
 # Ensure static and template directories exist
 os.makedirs(os.path.join(STATIC_DIR, "css"), exist_ok=True)
 os.makedirs(os.path.join(STATIC_DIR, "js"), exist_ok=True)
@@ -146,7 +164,8 @@ def _calculate_pipes(pipes) -> list:
                 design_pressure_bar=pd.get("design_pressure_bar", 75.0),
                 operating_pressure_bar=pd.get("operating_pressure_bar"),
                 psl_level=pd.get("psl_level", "PSL2"),
-                delivery_condition=pd.get("delivery_condition", "M")
+                delivery_condition=pd.get("delivery_condition", "M"),
+                sour_service=bool(pd.get("sour_service", False)),
             )
             res['id'] = pd.get('id', '')
             results.append(res)
@@ -189,7 +208,7 @@ async def calculate_matrix(data: CalculateRequest = Body(...)):
     """
     Calculates full QA/QC acceptance matrix for a list of pipes.
     """
-    results = _calculate_pipes(data.pipes)
+    results = await run_in_threadpool(_calculate_pipes, data.pipes)
     return JSONResponse(content={"status": "success", "data": results})
 
 @app.post("/api/verify")
@@ -199,6 +218,131 @@ async def verify_pipe(data: VerificationRequest = Body(...)):
     """
     result = PipeVerificationEngine.verify_pipe_test_results(data.pipe_config, data.actual_data)
     return JSONResponse(content={"status": "success", "verification": result})
+
+
+@app.get("/api/verify-batch/template")
+async def download_verify_batch_template():
+    import io
+
+    import openpyxl
+
+    from core._excel_style import base_styles, sanitize_workbook, styled_cell
+    from core.verification_engine import BATCH_MTC_COLUMNS
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "MTC_Batch_Template"
+    st = base_styles()
+
+    sample_row = {
+        "heat_number": "H26-001",
+        "pipe_no": "P-001",
+        "C": 0.08,
+        "Mn": 1.45,
+        "P": 0.012,
+        "S": 0.004,
+        "Nb": 0.035,
+        "V": 0.02,
+        "Ti": 0.015,
+        "N": 0.006,
+        "wall_thickness_actual": 14.30,
+        "diameter_end_actual": 1219.0,
+        "diameter_body_actual": 1219.5,
+        "ovality_end_actual": 2.1,
+        "ovality_body_actual": 3.4,
+        "pipe_end_peaking_actual": 1.2,
+        "pipe_end_squareness_actual": 0.9,
+        "bevel_angle_actual": 32.0,
+        "root_face_actual": 1.6,
+        "yield_strength_actual": 495.0,
+        "tensile_strength_actual": 585.0,
+        "elongation_actual": 24.5,
+        "weld_tensile_actual": 590.0,
+        "cvn_mat_actual": 120,
+        "cvn_weld_actual": 90,
+        "cvn_mat_ind_actual": 105,
+        "cvn_weld_ind_actual": 80,
+        "dwtt_shear_actual": 92,
+        "dwtt_shear_ind_actual": 88,
+        "hardness_actual": 225,
+        "hydro_test_actual_bar": 105.0,
+        "weight_actual_kg_m": 424.8,
+    }
+    for col_idx, col_name in enumerate(BATCH_MTC_COLUMNS, start=1):
+        styled_cell(ws, 1, col_idx, col_name, font=st["font_header"], fill=st["fill_header"], alignment=st["align_center"], border=st["border_all"])
+        styled_cell(ws, 2, col_idx, sample_row.get(col_name, ""), font=st["font_regular"], alignment=st["align_center"], border=st["border_all"])
+        ws.column_dimensions[openpyxl.utils.get_column_letter(col_idx)].width = max(14, len(col_name) + 3)
+
+    sanitize_workbook(wb)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="MTC_Toplu_Dogrulama_Sablonu.xlsx"'},
+    )
+
+
+@app.post("/api/verify-batch")
+async def verify_batch(
+    request: Request,
+    file: UploadFile = File(...),
+    pipe_config_json: str = Form("{}"),
+):
+    import csv
+    import io
+
+    import openpyxl
+
+    csrf_err = _require_local_csrf(request)
+    if csrf_err is not None:
+        return csrf_err
+
+    try:
+        pipe_config = json.loads(pipe_config_json) if pipe_config_json else {}
+    except Exception:
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Geçersiz pipe_config_json formatı."})
+    if not isinstance(pipe_config, dict):
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Geçersiz pipe_config_json formatı."})
+
+    filename = os.path.basename(file.filename or "")
+    ext = os.path.splitext(filename.lower())[1]
+    if ext not in (".xlsx", ".csv"):
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Yalnızca .xlsx veya .csv dosyaları desteklenir."})
+
+    max_batch_bytes = 5 * 1024 * 1024
+    content = await file.read(max_batch_bytes + 1)
+    if len(content) > max_batch_bytes:
+        return JSONResponse(status_code=413, content={"status": "error", "message": "Dosya boyutu en fazla 5 MB olabilir."})
+    if not content:
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Boş dosya yüklendi."})
+
+    def _parse_batch_file() -> list:
+        if ext == ".csv":
+            text = content.decode("utf-8-sig", errors="replace")
+            first_line = text.splitlines()[0] if text.splitlines() else ""
+            delim = ";" if first_line.count(";") > first_line.count(",") else ","
+            reader = csv.DictReader(io.StringIO(text), delimiter=delim)
+            return [dict(r) for r in reader]
+        wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        try:
+            ws = wb.active
+            iter_rows = ws.iter_rows(values_only=True)
+            header = next(iter_rows, None)
+            if not header:
+                return []
+            headers = [str(h).strip() if h is not None else "" for h in header]
+            out_rows = []
+            for vals in iter_rows:
+                out_rows.append({headers[i]: vals[i] for i in range(min(len(headers), len(vals))) if headers[i]})
+            return out_rows
+        finally:
+            wb.close()
+
+    parsed_rows = await run_in_threadpool(_parse_batch_file)
+    batch = await run_in_threadpool(PipeVerificationEngine.verify_batch_rows, pipe_config, parsed_rows)
+    return JSONResponse(content={"status": "success", "batch": batch})
 
 @app.post("/api/wall-thickness")
 async def calculate_wall_thickness(data: WallThicknessRequest = Body(...)):
@@ -305,7 +449,7 @@ async def export_excel(data: ExportRequest = Body(...)):
     project_info = data.project_info
     lang = data.lang
 
-    pipes_calculated = _calculate_pipes(data.pipes)
+    pipes_calculated = await run_in_threadpool(_calculate_pipes, data.pipes)
     excel_file = await run_in_threadpool(ExcelExporter.export_matrix_to_excel, project_info, pipes_calculated, lang=lang)
     
     raw_no = str(project_info.get('project_no', 'API5L')).strip()
@@ -329,7 +473,7 @@ async def export_matrix_pdf_endpoint(data: ExportRequest = Body(...)):
     import re
     project_info = data.project_info or {}
     lang = data.lang or "tr"
-    pipes_calculated = _calculate_pipes(data.pipes)
+    pipes_calculated = await run_in_threadpool(_calculate_pipes, data.pipes)
 
     pdf_stream = await run_in_threadpool(PDFExporter.export_matrix_pdf, project_info, pipes_calculated, lang=lang)
 
@@ -1119,7 +1263,7 @@ async def generate_html_report(request: Request, data: ReportRequest = Body(...)
     lang = data.lang
     verification = data.verification
 
-    pipes_calculated = _calculate_pipes(data.pipes)
+    pipes_calculated = await run_in_threadpool(_calculate_pipes, data.pipes)
 
     # API 5L inspection & test plan for the first pipe (sampling info)
     from core.test_plan import get_test_plan
@@ -1203,6 +1347,7 @@ def _safe_filename_part(val: Any, default: str, max_len: int = 24) -> str:
 
 @app.post("/api/itp/upload-and-audit")
 async def upload_and_audit_itp(
+    request: Request,
     file: Optional[UploadFile] = File(None),
     pipe_config_json: str = Form("{}"),
     use_demo: bool = Form(False)
@@ -1211,6 +1356,9 @@ async def upload_and_audit_itp(
     Uploads an ITP document (PDF / image), validates size & MIME type,
     runs Unlimited-OCR parsing, and audits against API 5L 47th Ed. / BOTAŞ master specification.
     """
+    csrf_err = _require_local_csrf(request)
+    if csrf_err is not None:
+        return csrf_err
     try:
         pipe_config = json.loads(pipe_config_json) if pipe_config_json else {}
     except Exception:
@@ -1232,7 +1380,7 @@ async def upload_and_audit_itp(
         demo_config = {**default_pipe_config, **pipe_config}
         extracted = UnlimitedOCREngine._heuristic_extract_fallback("demo")
         demo_meta = UnlimitedOCREngine.detect_itp_metadata("", extracted, "Demo_BOTAŞ_ITP.pdf")
-        audit_res = ITPAuditEngine.audit_itp(extracted, demo_config)
+        audit_res = await run_in_threadpool(ITPAuditEngine.audit_itp, extracted, demo_config)
         return JSONResponse(content={
             "status": "success",
             "is_fallback": False,

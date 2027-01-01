@@ -28,41 +28,7 @@ class DeratingEngine:
         """
         float(max(21.3, diameter_mm))
         t = float(max(1.5, wall_thickness_mm))
-        proc = str(manufacturing_process or "SAWH").upper().strip()
-        is_smls = "SMLS" in proc or "SEAMLESS" in proc
-
-        if is_smls:
-            # Seamless Pipe (API 5L Table 11)
-            if t < 10.0:
-                tol_pos_pct = 15.0
-            elif t < 25.0:
-                tol_pos_pct = 12.5
-            else:
-                tol_pos_pct = 10.0
-            tol_neg_pct = -12.5 if t < 25.0 else -10.0
-        else:
-            # Welded Pipe (SAWH, SAWL, HFW/ERW, COW)
-            tol_pos_pct = 10.0
-            tol_neg_pct = -10.0 if t < 15.0 else -8.0
-
-        if is_botas:
-            # BOTAŞ 5120_R7 Madde 5.5: fixed minus deductions, not a percentage
-            botas_tol_mm = WallThicknessEngine.get_botas_wall_negative_tolerance(t)["tolerance_mm"]
-            tol_neg_pct = round(-botas_tol_mm / t * 100.0, 3)
-
-        tol_pos_mm = round((tol_pos_pct / 100.0) * t, 3)
-        tol_neg_mm = round((tol_neg_pct / 100.0) * t, 3)
-        t_min = round(t + tol_neg_mm, 3)  # tol_neg_mm is negative
-        t_max = round(t + tol_pos_mm, 3)
-
-        return {
-            "tol_pos_pct": tol_pos_pct,
-            "tol_neg_pct": tol_neg_pct,
-            "tol_pos_mm": tol_pos_mm,
-            "tol_neg_mm": tol_neg_mm,
-            "t_min_allowed_mm": t_min,
-            "t_max_allowed_mm": t_max,
-        }
+        return WallThicknessEngine.compute_wall_thickness_tolerances(t, manufacturing_process, is_botas)
 
     @staticmethod
     def calculate_derating(
@@ -165,10 +131,10 @@ class DeratingEngine:
 
         # ---------------------------------------------------------------------
         # 2. Hydrostatic Factory Mill Test Hoop Stress (API 5L Clause 10.2.6.7)
-        # Standard: 90% SMYS for API 5L, 95% SMYS for BOTAŞ high pressure
+        # Standard: 90% SMYS for API 5L, 100% SMYS for BOTAŞ Clause 8.4
         # ---------------------------------------------------------------------
         if hydro_test_pressure_bar is None or hydro_test_pressure_bar <= 0:
-            hydro_stress_factor = 0.95 if is_botas else 0.90
+            hydro_stress_factor = 1.00 if is_botas else 0.90
             p_hydro_nom_bar = round(((2.0 * S * t) / D) * hydro_stress_factor * 10.0, 2)
         else:
             p_hydro_nom_bar = float(hydro_test_pressure_bar)

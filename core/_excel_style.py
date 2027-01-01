@@ -1,6 +1,29 @@
 """Shared openpyxl style primitives for corporate Excel reports."""
 
+import re
+from typing import Any
+
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+_ILLEGAL_XLSX_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def safe_excel_text(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    cleaned = _ILLEGAL_XLSX_CHARS.sub("", value)
+    if cleaned and (cleaned[0] in _FORMULA_PREFIXES or cleaned.lstrip().startswith("=")):
+        return "'" + cleaned
+    return cleaned
+
+
+def sanitize_workbook(wb) -> None:
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str):
+                    cell.value = safe_excel_text(cell.value)
 
 
 def base_styles():
@@ -32,7 +55,7 @@ def base_styles():
 
 
 def styled_cell(ws, row, col, value=None, *, font=None, fill=None, alignment=None, border=None, number_format=None):
-    cell = ws.cell(row, col, value)
+    cell = ws.cell(row, col, safe_excel_text(value))
     if font is not None:
         cell.font = font
     if fill is not None:

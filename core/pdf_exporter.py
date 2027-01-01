@@ -632,9 +632,9 @@ class PDFExporter:
         ]
 
         meta_table_data = [
-            [Paragraph("<b>Proje:</b>", meta_label_style), Paragraph(p_name, meta_val_style), Paragraph("<b>Tarih:</b>", meta_label_style), Paragraph(today_str, meta_val_style)],
-            [Paragraph("<b>Proje No:</b>", meta_label_style), Paragraph(p_no, meta_val_style), Paragraph("<b>Rev:</b>", meta_label_style), Paragraph(p_rev, meta_val_style)],
-            [Paragraph("<b>Standart:</b>", meta_label_style), Paragraph(p_std, meta_val_style), Paragraph("<b>Durum:</b>", meta_label_style), Paragraph("<font color='#059669'><b>DENETİME HAZIR</b></font>", meta_val_style)]
+            [Paragraph("<b>Proje:</b>", meta_label_style), Paragraph(_p_esc(p_name), meta_val_style), Paragraph("<b>Tarih:</b>", meta_label_style), Paragraph(_p_esc(today_str), meta_val_style)],
+            [Paragraph("<b>Proje No:</b>", meta_label_style), Paragraph(_p_esc(p_no), meta_val_style), Paragraph("<b>Rev:</b>", meta_label_style), Paragraph(_p_esc(p_rev), meta_val_style)],
+            [Paragraph("<b>Standart:</b>", meta_label_style), Paragraph(_p_esc(p_std), meta_val_style), Paragraph("<b>Durum:</b>", meta_label_style), Paragraph("<font color='#059669'><b>DENETİME HAZIR</b></font>", meta_val_style)]
         ]
         meta_table = Table(meta_table_data, colWidths=[50, 140, 38, 74])
         meta_table.setStyle(TableStyle([
@@ -680,7 +680,7 @@ class PDFExporter:
             fac = s.get("design_factor_str", "—")
             header_row.append(
                 Paragraph(
-                    f"<b>BORU #{idx+1}</b><br/><font size=5.5 color='#93C5FD'>{d_in} {grd}<br/>t={t_val:.2f}mm ({fac})</font>",
+                    f"<b>BORU #{idx+1}</b><br/><font size=5.5 color='#93C5FD'>{_p_esc(d_in)} {_p_esc(grd)}<br/>t={t_val:.2f}mm ({_p_esc(fac)})</font>",
                     th_style
                 )
             )
@@ -700,7 +700,7 @@ class PDFExporter:
 
         def add_section(sec_title):
             row_idx = len(matrix_rows)
-            sec_row = [Paragraph(f"<b>{sec_title}</b>", sec_header_style)] + [""] * (num_p + 2)
+            sec_row = [Paragraph(f"<b>{_p_esc(sec_title)}</b>", sec_header_style)] + [""] * (num_p + 2)
             matrix_rows.append(sec_row)
             table_style_commands.extend([
                 ("SPAN", (0, row_idx), (-1, row_idx)),
@@ -739,13 +739,13 @@ class PDFExporter:
         def add_param(name, unit, val_fn, crit_text):
             row_idx = len(matrix_rows)
             row = [
-                Paragraph(name, cell_param),
-                Paragraph(unit, cell_unit)
+                Paragraph(_p_esc(name), cell_param),
+                Paragraph(_p_esc(unit), cell_unit)
             ]
             for p in pipes_data:
                 v_str = str(val_fn(p))
-                row.append(Paragraph(v_str, cell_val))
-            row.append(Paragraph(crit_text, cell_crit))
+                row.append(Paragraph(_p_esc(v_str), cell_val))
+            row.append(Paragraph(_p_esc(crit_text), cell_crit))
             matrix_rows.append(row)
             if row_idx % 2 == 1:
                 table_style_commands.append(("BACKGROUND", (0, row_idx), (-1, row_idx), colors.HexColor("#F8FAFC")))

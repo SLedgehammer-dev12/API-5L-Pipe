@@ -21,6 +21,7 @@ from core.database import (
 )
 from core.edition_notes import build_edition_notes
 from core.test_plan import get_test_plan
+from core.wall_thickness_engine import WallThicknessEngine
 
 # Table 21 (47th Ed.): (D_max_mm, t_min for 12.7 mm round bar, t_min for 8.9 mm round bar).
 # A round bar is used for transverse tensile tests of welded pipe; Axc = 130 mm² (12.7/8.9 mm bar)
@@ -380,6 +381,50 @@ STANDARD_EXPLANATIONS = build_standard_explanations()
 
 class PipeQAQCEngine:
     @staticmethod
+    def compute_annex_g_fracture_arrest(
+        d_mm: float,
+        t_mm: float,
+        hoop_stress_mpa: float,
+        grade: str,
+        cvn_specified_j: Optional[float] = None,
+        width_ratio: float = 1.0,
+    ) -> Dict[str, Any]:
+        r_mm = max(1.0, float(d_mm) / 2.0)
+        t_val = max(0.5, float(t_mm))
+        sh = max(0.0, float(hoop_stress_mpa))
+        cv_battelle_j = 3.57e-5 * (sh ** 2) * ((r_mm * t_val) ** (1.0 / 3.0))
+
+        g_up = str(grade or "").upper()
+        if any(g in g_up for g in ("X80", "X90", "X100", "X120", "L555", "L625", "L690")):
+            cv_arrest_j = round(max(80.0, cv_battelle_j * 1.30), 1)
+        else:
+            cv_arrest_j = round(max(40.0, cv_battelle_j), 1)
+
+        wr = float(width_ratio or 1.0)
+        if wr >= 0.99:
+            delta_t_c = 0
+        elif wr >= 0.74:
+            delta_t_c = -3
+        elif wr >= 0.66:
+            delta_t_c = -4
+        else:
+            delta_t_c = -11
+
+        cvn_meets_arrest = (
+            (float(cvn_specified_j) >= cv_arrest_j)
+            if isinstance(cvn_specified_j, (int, float))
+            else None
+        )
+        return {
+            "hoop_stress_mpa": round(sh, 2),
+            "cvn_battelle_j": round(cv_battelle_j, 1),
+            "cvn_arrest_required_j": cv_arrest_j,
+            "cvn_specified_j": cvn_specified_j,
+            "cvn_meets_arrest": cvn_meets_arrest,
+            "subsize_temp_shift_c": delta_t_c,
+        }
+
+    @staticmethod
     def calculate_pipe_qc(
         diameter_inch: str,
         diameter_mm: Optional[float] = None,
@@ -391,7 +436,8 @@ class PipeQAQCEngine:
         design_pressure_bar: Optional[float] = None,
         operating_pressure_bar: Optional[float] = None,
         psl_level: str = "PSL2",
-        delivery_condition: str = "M"
+        delivery_condition: str = "M",
+        sour_service: bool = False,
     ) -> Dict[str, Any]:
         """
         Executes complete QA/QC inspection and design calculation for a single pipe configuration.
@@ -481,53 +527,28 @@ class PipeQAQCEngine:
             grade_clean, standard_type, psl_level, delivery, manufacturing_process, t
         )
         chem_as_agreed = bool(chem_rules.get("as_agreed", False))
+        is_sour_service = bool(sour_service) and not is_psl1
+        if is_sour_service and not chem_as_agreed:
+            chem_rules = dict(chem_rules)
+            _is_smls_h = "SMLS" in manufacturing_process.upper() or "SEAMLESS" in manufacturing_process.upper()
+            _annex_h_caps = {
+                "C_max": 0.12 if _is_smls_h else 0.10,
+                "P_max": 0.020,
+                "S_max": 0.003 if _is_smls_h else 0.002,
+                "CE_Pcm_max": 0.22,
+                "CE_IIW_max": 0.43,
+            }
+            for _ck, _cap in _annex_h_caps.items():
+                _cur = chem_rules.get(_ck)
+                chem_rules[_ck] = min(_cur, _cap) if isinstance(_cur, (int, float)) else _cap
 
-        # 5. Wall Thickness Tolerances
+        # 5. Wall Thickness Tolerances (delegated to WallThicknessEngine)
         proc_upper = manufacturing_process.upper()
-
-        # Negative tolerance differs by standard:
-        #   BOTAŞ  -> fixed small deductions (Excel 'Boru Seçim-Kontrol Aracı')
-        #   API 5L -> Table 11 (process-specific)
-        if is_botas_mode:
-            if t < 8.71:
-                t_min = round(t - 0.04, 2)
-            elif t < 12.71:
-                t_min = round(t - 0.10, 2)
-            else:
-                t_min = round(t - 0.15, 2)
-        elif "SMLS" in proc_upper:
-            # API 5L Table 11 — SMLS: -0.5 / -0.125t / -3.0 (or -0.1t)
-            if t <= 4.0:
-                t_min = round(t - 0.5, 2)
-            elif t < 25.0:
-                t_min = round(t - 0.125 * t, 2)
-            else:
-                t_min = round(t - max(3.0, 0.1 * t), 2)
-        else:
-            # API 5L Table 11 — welded: -0.5 / -0.1t / -1.5
-            if t <= 5.0:
-                t_min = round(t - 0.5, 2)
-            elif t < 15.0:
-                t_min = round(t - 0.10 * t, 2)
-            else:
-                t_min = round(t - 1.5, 2)
-
-        # Positive tolerance (same for BOTAŞ and API 5L)
-        if "SMLS" in proc_upper:
-            if t <= 4.0:
-                t_max = round(t + 0.6, 2)
-            elif t < 25.0:
-                t_max = round(t * 1.15, 2)
-            else:
-                # Table 11: +3.7 or +0.1t, whichever is the greater
-                t_max = round(t + max(3.7, 0.1 * t), 2)
-        else:
-            if t <= 5.0:
-                t_max = round(t + 0.5, 2)
-            elif t < 15.0:
-                t_max = round(t * 1.10, 2)
-            else:
-                t_max = round(t + 1.5, 2)
+        wt_tols = WallThicknessEngine.compute_wall_thickness_tolerances(
+            t, manufacturing_process, is_botas_mode
+        )
+        t_min = round(wt_tols["t_min_allowed_mm"], 2)
+        t_max = round(wt_tols["t_max_allowed_mm"], 2)
 
         # 6. Hydrostatic Test Pressures (Barlow Formula)
         p_hydro_max = (2.0 * smys_psi * t) / (d_mm * 14.5037738)
@@ -678,6 +699,8 @@ class PipeQAQCEngine:
         if is_psl1:
             # PSL 1: hardness is limited to hard-spot testing (Table 17 item 17 / 9.10.6).
             hardness_test = "Sadece sert nokta testi (9.10.6)"
+        elif is_sour_service:
+            hardness_test = "250 HV10 (Annex H)"
         else:
             hardness_test = "300 HV"
         if "SAWH" in proc_upper and strain_val > 0:
@@ -728,16 +751,40 @@ class PipeQAQCEngine:
 
         # ASME B31.8 841.1.2 Fracture Control & Arrest (OD > 14" / 355.6 mm)
         d_inch_num = round(d_mm / 25.4, 2)
-        if d_inch_num > 14.0:
-            if oper_press_ratio > 0.40:
-                fracture_control = "Brittle Fracture Control, API 5L Annex G ye Bakınız"
-            else:
-                fracture_control = "API 5L Annex G işlemine gerek yok"
+        hoop_stress_oper_mpa = ((p_oper / 10.0) * d_mm) / (2.0 * t) if t > 0 else 0.0
+        cvn_width_ratio = float(get_cvn_specimen_size(d_mm, t).get("width_ratio", 1.0))
+        annex_g = PipeQAQCEngine.compute_annex_g_fracture_arrest(
+            d_mm,
+            t,
+            hoop_stress_oper_mpa,
+            grade_clean,
+            cvn_mat if (cvn_required and isinstance(cvn_mat, (int, float))) else None,
+            width_ratio=cvn_width_ratio,
+        )
+        annex_g_required = (d_inch_num > 14.0 and oper_press_ratio > 0.40) or (
+            d_inch_num <= 14.0 and oper_press_ratio > 0.80
+        )
+        if annex_g_required:
+            status_txt = (
+                "Tablo 8 CVN Yeterli"
+                if annex_g["cvn_meets_arrest"]
+                else (
+                    "Tablo 8 CVN Yetersiz!"
+                    if annex_g["cvn_meets_arrest"] is False
+                    else "CVN Kontrolü Gerekli"
+                )
+            )
+            dt_note = (
+                f" (Alt-boyut ΔT: {annex_g['subsize_temp_shift_c']} °C)"
+                if annex_g["subsize_temp_shift_c"] < 0
+                else ""
+            )
+            fracture_control = (
+                f"API 5L Annex G Zorunlu — Cv,arrest ≥ {annex_g['cvn_arrest_required_j']:.1f} J "
+                f"({status_txt}){dt_note}"
+            )
         else:
-            if oper_press_ratio > 0.80:
-                fracture_control = "Brittle Fracture Control, API 5L Annex G ye Bakınız"
-            else:
-                fracture_control = "API 5L Annex G işlemine gerek yok"
+            fracture_control = "API 5L Annex G işlemine gerek yok"
 
         # 17. D/t Ratio and Alternative Design Pressure
         d_over_t = d_mm / t
@@ -758,6 +805,7 @@ class PipeQAQCEngine:
                 'manufacturing_process': manufacturing_process,
                 'standard_type': standard_type,
                 'psl_level': psl_level,
+                'sour_service': is_sour_service,
             }, psl_level=psl_level)
             test_frequency = [
                 {'test': row.get('test', ''), 'frequency': row.get('frequency', '—'),
@@ -855,6 +903,7 @@ class PipeQAQCEngine:
                 'standard_type': standard_type,
                 'psl_level': psl_level if is_api_mode else "BOTAŞ",
                 'delivery_condition': delivery if is_api_mode and not is_psl1 else "—",
+                'sour_service': is_sour_service,
                 'design_pressure_bar': round(p_oper, 2),
                 'operating_pressure_bar': round(p_oper, 2) if operating_pressure_bar else None,
                 'botas_thickness_status': botas_thickness_status,
@@ -956,6 +1005,11 @@ class PipeQAQCEngine:
                 'operating_press_over_smys_percent': f"{round(oper_press_ratio * 100.0, 2)}%",
                 'operating_press_over_smys_val': round(oper_press_ratio, 2),
                 'fracture_control_asme_841_1_2': fracture_control,
+                'annex_g_required': annex_g_required,
+                'annex_g_cvn_arrest_j': annex_g['cvn_arrest_required_j'],
+                'annex_g_cvn_meets_arrest': annex_g['cvn_meets_arrest'],
+                'annex_g_subsize_temp_shift_c': annex_g['subsize_temp_shift_c'],
+                'annex_g': annex_g,
                 'd_over_t': round(d_over_t, 2),
                 'design_formula_asme_841_1_1': design_formula_alt,
                 'alternative_design_pressure_bar': round(alt_design_press, 2) if isinstance(alt_design_press, (int, float)) else alt_design_press

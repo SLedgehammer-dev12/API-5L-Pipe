@@ -14,7 +14,7 @@ Detects:
 """
 
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from core.coating_engine import CoatingEngine, resolve_coating_standard
 from core.test_plan import get_comprehensive_itp_specification
 from core.itp_criteria_parser import ITPCriteriaParser, norm_tr
@@ -394,6 +394,17 @@ class ITPAuditEngine:
         ],
     }
 
+    _NORM_KEYWORDS_CACHE: Optional[Dict[str, List[str]]] = None
+
+    @classmethod
+    def _get_norm_keywords(cls) -> Dict[str, List[str]]:
+        if cls._NORM_KEYWORDS_CACHE is None:
+            cls._NORM_KEYWORDS_CACHE = {
+                k: [norm_tr(kw) for kw in kws]
+                for k, kws in cls.TEST_MATCHER_KEYWORDS.items()
+            }
+        return cls._NORM_KEYWORDS_CACHE
+
     @classmethod
     def audit_itp(
         cls,
@@ -415,20 +426,22 @@ class ITPAuditEngine:
         _norm_tr = norm_tr
 
         # --- 1. Compute Scored Bipartite Match Matrix (A2 Solution) ---
+        norm_uploaded = []
+        for up_item in uploaded_items:
+            up_name = _norm_tr(up_item.get("test_name") or "")
+            up_crit = _norm_tr(up_item.get("acceptance_criteria") or "")
+            up_std = _norm_tr(up_item.get("test_standard") or "")
+            norm_uploaded.append((up_name, f"{up_name} {up_crit} {up_std}"))
+        norm_kw_map = cls._get_norm_keywords()
+
         candidates = []
         for m_idx, master_item in enumerate(master_spec):
             test_key = master_item["test_key"]
-            keywords = cls.TEST_MATCHER_KEYWORDS.get(test_key, [])
+            norm_keywords = norm_kw_map.get(test_key, ())
 
-            for u_idx, up_item in enumerate(uploaded_items):
-                up_name = _norm_tr(up_item.get("test_name") or "")
-                up_crit = _norm_tr(up_item.get("acceptance_criteria") or "")
-                up_std = _norm_tr(up_item.get("test_standard") or "")
-                full_up_text = f"{up_name} {up_crit} {up_std}"
-
+            for u_idx, (up_name, full_up_text) in enumerate(norm_uploaded):
                 score = 0
-                for kw in keywords:
-                    norm_kw = _norm_tr(kw)
+                for norm_kw in norm_keywords:
                     if norm_kw in up_name:
                         score = max(score, 60 + len(norm_kw) * 3)
                     elif norm_kw in full_up_text:
@@ -1244,18 +1257,24 @@ class ITPAuditEngine:
 
         # 2n. Weld Geometry (Weld Height, Radial Offset, Peaking) - numeric comparison
         elif test_key == "weld_geometry_offset_height":
-            req_h = float(calc_targets.get("max_weld_height_mm", 2.625 if is_botas else 3.5))
-            # Extract numeric weld height e.g. "Max. 3,37 mm" or "2,6 mm"
-            h_vals = re.findall(r'(\d+(?:[.,]\d+)?)\s*mm', up_crit_lower.replace(",", "."))
-            if h_vals:
-                try:
-                    max_uploaded_h = max(float(v) for v in h_vals)
-                    if max_uploaded_h > req_h + 0.05:
-                        status = "NON_COMPLIANT"
-                        issue_type = "CRITERIA_VIOLATION"
-                        remarks.append(f"🔴 KAYNAK YÜKSEKLİK LİMİTİ: BOTAŞ Çizelge 4 uyarınca iç/dış kaynak dikiş yüksekliği azami {req_h:.2f} mm olabilir; ITP'de {max_uploaded_h:.2f} mm yazılmıştır!")
-                except Exception:
-                    pass
+            req_h_in = float(calc_targets.get("max_weld_height_inside_mm", calc_targets.get("max_weld_height_mm", 2.625 if is_botas else 3.5)))
+            req_h_out = float(calc_targets.get("max_weld_height_outside_mm", calc_targets.get("max_weld_height_mm", 3.375 if is_botas else 4.5)))
+            req_h_any = max(req_h_in, req_h_out)
+            crit_clean = up_crit_lower.replace(",", ".")
+            crit_clean = re.sub(r'\bt\s*[<>≤≥=]{1,2}\s*\d+(?:\.\d+)?\s*mm\b', ' ', crit_clean)
+            crit_clean = re.sub(r'\b\d+(?:\.\d+)?\s*mm\s*(?:içinde|icinde|mesafe|uzunluk|boyunca|genişlik|genislik)\b', ' ', crit_clean)
+            inside_m = re.search(r'(?:iç|ic|inside|id)\b[^0-9]{0,20}(\d+(?:\.\d+)?)\s*mm', crit_clean)
+            h_vals = [float(v) for v in re.findall(r'(\d+(?:\.\d+)?)\s*mm', crit_clean) if float(v) <= 12.0]
+            inside_val = float(inside_m.group(1)) if inside_m else None
+            if inside_val is not None and inside_val <= 12.0 and inside_val > req_h_in + 0.05:
+                status = "NON_COMPLIANT"
+                issue_type = "CRITERIA_VIOLATION"
+                remarks.append(f"🔴 KAYNAK YÜKSEKLİK LİMİTİ: İç ≤ {req_h_in:.2f} mm / Dış ≤ {req_h_out:.2f} mm olmalıdır; ITP'de iç kaynak {inside_val:.2f} mm yazılmıştır!")
+            elif h_vals and max(h_vals) > req_h_any + 0.05:
+                max_uploaded_h = max(h_vals)
+                status = "NON_COMPLIANT"
+                issue_type = "CRITERIA_VIOLATION"
+                remarks.append(f"🔴 KAYNAK YÜKSEKLİK LİMİTİ: İç ≤ {req_h_in:.2f} mm / Dış ≤ {req_h_out:.2f} mm olmalıdır; ITP'de {max_uploaded_h:.2f} mm yazılmıştır!")
 
         elif test_key == "weld_misalignment":
             req_mis = float(calc_targets.get("max_misalignment_mm", 2.25 if is_botas else 3.0))
@@ -1276,11 +1295,13 @@ class ITPAuditEngine:
                 remarks.append(f"🔴 RADYAL KAÇIKLIK LİMİTİ AŞILDI: Azami radyal basamaklanma {req_rad:.2f} mm olabilir!")
 
         elif test_key == "dimensional_peaking_offset":
-            req_peak = float(calc_targets.get("max_peaking_mm", 1.5 if is_botas else 3.2))
-            if is_botas and any(k in up_crit_lower for k in ("3.0 mm", "3.2 mm", "2.5 mm", "2.0 mm")):
+            req_peak = float(calc_targets.get("max_peaking_mm", 3.2))
+            crit_clean = up_crit_lower.replace(",", ".")
+            peak_vals = [float(v) for v in re.findall(r'(\d+(?:\.\d+)?)\s*mm', crit_clean) if float(v) < 50.0]
+            if peak_vals and max(peak_vals) > req_peak + 0.05:
                 status = "NON_COMPLIANT"
                 issue_type = "CRITERIA_VIOLATION"
-                remarks.append(f"🔴 TEPELEŞME (PEAKING) LİMİTİ AŞILDI: BOTAŞ Çizelge 4 uyarınca boru ucu tepeleşmesi azami {req_peak:.2f} mm olabilir!")
+                remarks.append(f"🔴 TEPELEŞME (PEAKING) LİMİTİ AŞILDI: Boru ucu tepeleşmesi azami {req_peak:.2f} mm olabilir; ITP'de {max(peak_vals):.2f} mm yazılmıştır!")
 
         # 2o. Diameter (Ends & Body)
         elif test_key in ("dimensional_diameter_ends", "dimensional_diameter_body"):
@@ -1584,10 +1605,17 @@ class ITPAuditEngine:
 
         # 2al. ERW Flash Trim & Groove
         elif test_key == "erw_flash_trim_weld":
-            if any(k in up_crit_lower for k in ("> 1.5 mm", "> 1.2 mm", "1.5 mm", "2.0 mm", "> 0.1 mm", "> 0.5 mm", "0.5 mm", "0.6 mm")):
+            crit_clean = up_crit_lower.replace(",", ".")
+            groove_m = re.search(r'(?:oyuk|groove|underfill)[^0-9]{0,20}(\d+(?:\.\d+)?)\s*mm', crit_clean)
+            groove_val = float(groove_m.group(1)) if groove_m else None
+            flash_clean = re.sub(r'(?:oyuk|groove|underfill)[^0-9]{0,20}\d+(?:\.\d+)?\s*mm', ' ', crit_clean)
+            flash_vals = [float(v) for v in re.findall(r'(\d+(?:\.\d+)?)\s*mm', flash_clean) if float(v) <= 10.0]
+            bad_groove = groove_val is not None and groove_val > 0.16
+            bad_flash = bool(flash_vals) and max(flash_vals) > 1.15
+            if bad_groove or bad_flash:
                 status = "NON_COMPLIANT"
                 issue_type = "CRITERIA_VIOLATION"
-                remarks.append("🔴 ERW ÇAPAK LİMİTİ AŞILDI: API 5L Madde 9.13.2 uyarınca iç çapak yüksekliği max 1.1 mm ve oyuk derinliği max 0.04 mm olmalıdır!")
+                remarks.append("🔴 ERW ÇAPAK LİMİTİ AŞILDI: API 5L Madde 9.13.2 uyarınca iç çapak yüksekliği max 1.10 mm ve oyuk derinliği max 0.15 mm olmalıdır!")
 
         # 2am. ERW Metallography
         elif test_key == "erw_metallographic_seam":

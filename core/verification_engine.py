@@ -10,6 +10,44 @@ from typing import Any, Dict, List, Optional
 from core.database import compute_ce_iww, compute_ce_pcm, get_cvn_specimen_size, get_mn_max_compensated
 from core.pipe_qaqc_engine import PipeQAQCEngine
 
+BATCH_MTC_COLUMNS = (
+    "heat_number",
+    "pipe_no",
+    "C",
+    "Mn",
+    "P",
+    "S",
+    "Nb",
+    "V",
+    "Ti",
+    "N",
+    "wall_thickness_actual",
+    "diameter_end_actual",
+    "diameter_body_actual",
+    "ovality_end_actual",
+    "ovality_body_actual",
+    "pipe_end_peaking_actual",
+    "pipe_end_squareness_actual",
+    "bevel_angle_actual",
+    "root_face_actual",
+    "yield_strength_actual",
+    "tensile_strength_actual",
+    "elongation_actual",
+    "weld_tensile_actual",
+    "cvn_mat_actual",
+    "cvn_weld_actual",
+    "cvn_mat_ind_actual",
+    "cvn_weld_ind_actual",
+    "dwtt_shear_actual",
+    "dwtt_shear_ind_actual",
+    "hardness_actual",
+    "hic_clr_actual",
+    "hic_ctr_actual",
+    "hic_csr_actual",
+    "hydro_test_actual_bar",
+    "weight_actual_kg_m",
+)
+
 
 def _subsize_cvn_factor(d_mm: float, t_mm: float) -> float:
     """Width ratio of the required CVN specimen vs full-size (API 5L Table 22 / 9.8.1.1)."""
@@ -275,7 +313,8 @@ class PipeVerificationEngine:
             design_pressure_bar=pipe_config.get('design_pressure_bar'),
             operating_pressure_bar=pipe_config.get('operating_pressure_bar'),
             psl_level=psl_level,
-            delivery_condition=pipe_config.get('delivery_condition', 'M')
+            delivery_condition=pipe_config.get('delivery_condition', 'M'),
+            sour_service=bool(pipe_config.get('sour_service', False)),
         )
 
         checks: List[Dict[str, Any]] = []
@@ -293,6 +332,20 @@ class PipeVerificationEngine:
                 'status': 'PASS' if passed else 'FAIL',
                 'notes': notes
             })
+
+        normalized_actual: Dict[str, Any] = {}
+        for k, v in (actual_data or {}).items():
+            if isinstance(v, str):
+                s = v.strip()
+                if s == "":
+                    normalized_actual[k] = None
+                elif re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?", s):
+                    normalized_actual[k] = float(s.replace(",", "."))
+                else:
+                    normalized_actual[k] = s
+            else:
+                normalized_actual[k] = v
+        actual_data = normalized_actual
 
         # ----------------------------------------------------
         # 1. Chemical Composition Checks
@@ -415,15 +468,21 @@ class PipeVerificationEngine:
             d_end_act = float(actual_data['diameter_end_actual'])
             d_end_min = dim_lim['diameter_end_min_mm']
             d_end_max = dim_lim['diameter_end_max_mm']
-            passed = (d_end_act >= d_end_min and d_end_act <= d_end_max)
-            add_check("Boru Ucu Çapı (mm)", "Boyutsal Tolerans", f"{d_end_act:.2f} mm", f"{d_end_min:.2f} - {d_end_max:.2f} mm", passed)
+            if isinstance(d_end_min, (int, float)) and isinstance(d_end_max, (int, float)):
+                passed = (d_end_act >= d_end_min and d_end_act <= d_end_max)
+                add_check("Boru Ucu Çapı (mm)", "Boyutsal Tolerans", f"{d_end_act:.2f} mm", f"{d_end_min:.2f} - {d_end_max:.2f} mm", passed)
+            else:
+                add_check("Boru Ucu Çapı (mm)", "Boyutsal Tolerans", f"{d_end_act:.2f} mm", str(d_end_min), True, notes="API 5L D > 1422 mm çap toleransı anlaşmaya bağlıdır.")
 
         if 'diameter_body_actual' in actual_data and actual_data['diameter_body_actual'] is not None:
             d_body_act = float(actual_data['diameter_body_actual'])
             d_body_min = dim_lim['diameter_body_min_mm']
             d_body_max = dim_lim['diameter_body_max_mm']
-            passed = (d_body_act >= d_body_min and d_body_act <= d_body_max)
-            add_check("Boru Gövde Çapı (mm)", "Boyutsal Tolerans", f"{d_body_act:.2f} mm", f"{d_body_min:.2f} - {d_body_max:.2f} mm", passed)
+            if isinstance(d_body_min, (int, float)) and isinstance(d_body_max, (int, float)):
+                passed = (d_body_act >= d_body_min and d_body_act <= d_body_max)
+                add_check("Boru Gövde Çapı (mm)", "Boyutsal Tolerans", f"{d_body_act:.2f} mm", f"{d_body_min:.2f} - {d_body_max:.2f} mm", passed)
+            else:
+                add_check("Boru Gövde Çapı (mm)", "Boyutsal Tolerans", f"{d_body_act:.2f} mm", str(d_body_min), True, notes="API 5L D > 1422 mm çap toleransı anlaşmaya bağlıdır.")
 
         if 'ovality_end_actual' in actual_data and actual_data['ovality_end_actual'] is not None:
             ov_end_act = float(actual_data['ovality_end_actual'])
@@ -668,10 +727,28 @@ class PipeVerificationEngine:
 
         if 'hardness_actual' in actual_data and actual_data['hardness_actual'] is not None:
             hard_act = float(actual_data['hardness_actual'])
-            is_sour = "SOUR" in str(pipe_config.get("standard_type", "")).upper() or "SOUR" in str(pipe_config.get("service_type", "")).upper()
+            is_sour = (
+                bool(pipe_config.get("sour_service", False))
+                or "SOUR" in str(pipe_config.get("standard_type", "")).upper()
+                or "SOUR" in str(pipe_config.get("service_type", "")).upper()
+            )
             hard_lim = 250.0 if is_sour else 300.0
             passed = hard_act <= hard_lim
             add_check("Sertlik Testi (HV10)", "Tokluk ve Testler", f"{hard_act:.2f} HV10", f"Max {hard_lim:.2f} HV10", passed)
+
+        for _hkey, _hlabel, _hlim in (
+            ("hic_clr_actual", "HIC — Çatlak Uzunluk Oranı (CLR %)", 15.0),
+            ("hic_ctr_actual", "HIC — Çatlak Kalınlık Oranı (CTR %)", 5.0),
+            ("hic_csr_actual", "HIC — Çatlak Duyarlılık Oranı (CSR %)", 2.0),
+        ):
+            if _hkey in actual_data and actual_data[_hkey] is not None:
+                _hval = float(actual_data[_hkey])
+                add_check(_hlabel, "Ekşi Gaz / Annex H (HIC/SSC)", f"%{_hval:.2f}", f"Max %{_hlim:.1f} (NACE TM0284 / Annex H)", _hval <= _hlim)
+
+        if 'ssc_result' in actual_data and actual_data['ssc_result'] is not None:
+            _ssc_raw = str(actual_data['ssc_result']).strip().upper()
+            _ssc_pass = _ssc_raw in {"PASS", "UYGUN", "OK", "NO CRACK", "ÇATLAK YOK", "CATLAK YOK"}
+            add_check("SSC Sülfür Gerilme Çatlaması (NACE TM0177)", "Ekşi Gaz / Annex H (HIC/SSC)", str(actual_data['ssc_result']).strip(), "720 saat çatlak yok (Annex H.4.4)", _ssc_pass)
 
         # ----------------------------------------------------
         # 6. Weight & Hydrostatic Test Pressure
@@ -740,4 +817,82 @@ class PipeVerificationEngine:
             'ramberg_osgood': ro_model,
             'frequency_references': limits.get('test_frequency', []),
             'pipe_summary': limits['input_summary']
+        }
+
+    @staticmethod
+    def verify_batch_rows(
+        pipe_config: Dict[str, Any],
+        rows: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        if len(rows) > 500:
+            raise ValueError("Tek seferde en fazla 500 döküm/boru satırı doğrulanabilir.")
+
+        canon_map = {c.lower(): c for c in BATCH_MTC_COLUMNS}
+        results: List[Dict[str, Any]] = []
+        accepted_count = 0
+        rejected_count = 0
+        error_count = 0
+
+        for idx, raw_row in enumerate(rows, start=1):
+            if not isinstance(raw_row, dict):
+                continue
+            mapped: Dict[str, Any] = {}
+            for k, v in raw_row.items():
+                if k is None:
+                    continue
+                ck = canon_map.get(str(k).strip().lower())
+                if ck is not None and v is not None and str(v).strip() != "":
+                    mapped[ck] = v
+            if not mapped:
+                continue
+
+            heat_no = str(mapped.pop("heat_number", "") or "").strip() or f"ROW-{idx}"
+            pipe_no = str(mapped.pop("pipe_no", "") or "").strip() or "—"
+
+            try:
+                ver = PipeVerificationEngine.verify_pipe_test_results(pipe_config, mapped)
+                status = ver["overall_status"]
+                if status == "ACCEPTED":
+                    accepted_count += 1
+                elif status == "REJECTED":
+                    rejected_count += 1
+                failed_params = [c["parameter"] for c in ver["checks"] if c["status"] == "FAIL"]
+                results.append({
+                    "row_index": idx,
+                    "heat_number": heat_no,
+                    "pipe_no": pipe_no,
+                    "overall_status": status,
+                    "passed_count": ver["passed_count"],
+                    "failed_count": ver["failed_count"],
+                    "failed_parameters": failed_params,
+                    "verification": ver,
+                })
+            except ValueError as exc:
+                error_count += 1
+                results.append({
+                    "row_index": idx,
+                    "heat_number": heat_no,
+                    "pipe_no": pipe_no,
+                    "overall_status": "ERROR",
+                    "passed_count": 0,
+                    "failed_count": 0,
+                    "failed_parameters": [],
+                    "error_message": str(exc),
+                    "verification": None,
+                })
+
+        if error_count > 0 or rejected_count > 0:
+            lot_status = "REJECTED"
+        elif accepted_count > 0:
+            lot_status = "ACCEPTED"
+        else:
+            lot_status = "NO_DATA"
+
+        return {
+            "total_rows": len(results),
+            "accepted_count": accepted_count,
+            "rejected_count": rejected_count,
+            "error_count": error_count,
+            "lot_status": lot_status,
+            "rows": results,
         }

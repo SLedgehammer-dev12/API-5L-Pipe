@@ -769,6 +769,28 @@ def get_test_plan(pipe_config: Dict[str, Any], psl_level: str = "PSL2") -> List[
             entry["sampling_figure"] = "sampling_location"
             break
 
+    if bool(pipe_config.get("sour_service")) and not is_psl1:
+        plan.append({
+            "test": "HIC Testi (Hydrogen Induced Cracking)",
+            "clause": "API 5L Ek H.4.3 / NACE TM0284",
+            "clause_ref": "Ekşi gaz servisi için 96 saatlik H₂S çözeltisinde kademeli hidrojen çatlama testi: CLR ≤ %15, CTR ≤ %5, CSR ≤ %2.",
+            "specimen_figure": None,
+            "frequency": "Her ısı/dökümden 3 numune (1 set)",
+            "location": "Gövde (ve varsa kaynak bölgesi)",
+            "specimen": "100 × 20 mm × t (tam kalınlık)",
+            "note": "Çözelti A (pH 2.7) — CLR ≤ %15, CTR ≤ %5, CSR ≤ %2",
+        })
+        plan.append({
+            "test": "SSC Testi (Sulfide Stress Cracking)",
+            "clause": "API 5L Ek H.4.4 / NACE TM0177",
+            "clause_ref": "Ekşi gaz servisi için 720 saatlik sülfür gerilme çatlaması testi; maksimum sertlik ≤ 250 HV10.",
+            "specimen_figure": None,
+            "frequency": "Her lot / anlaşmaya göre",
+            "location": "Kaynak ve ITAB dahil en yüksek sertlik bölgesi",
+            "specimen": "NACE TM0177 Method A/B",
+            "note": "720 saat boyunca çatlak yok; ≤ 250 HV10",
+        })
+
     return plan
 
 
@@ -907,12 +929,14 @@ def get_comprehensive_itp_specification(pipe_config: Optional[Dict[str, Any]] = 
     d_body_max = dim.get("diameter_body_max_mm", d_mm + 4.0)
     d_end_min = dim.get("diameter_end_min_mm", d_mm - 1.6)
     d_end_max = dim.get("diameter_end_max_mm", d_mm + 1.6)
-    dia_body_tol = round((d_body_max - d_body_min) / 2.0, 1)
+    has_d_body = isinstance(d_body_min, (int, float)) and isinstance(d_body_max, (int, float))
+    has_d_end = isinstance(d_end_min, (int, float)) and isinstance(d_end_max, (int, float))
+    dia_body_tol = round((d_body_max - d_body_min) / 2.0, 1) if has_d_body else None
 
-    circ_end_min = dim.get("circ_end_min_mm", round(d_end_min * math.pi, 2)) if isinstance(dim.get("circ_end_min_mm"), (int, float)) else round(d_end_min * math.pi, 2)
-    circ_end_max = dim.get("circ_end_max_mm", round(d_end_max * math.pi, 2)) if isinstance(dim.get("circ_end_max_mm"), (int, float)) else round(d_end_max * math.pi, 2)
-    circ_body_min = dim.get("circ_body_min_mm", round(d_body_min * math.pi, 2)) if isinstance(dim.get("circ_body_min_mm"), (int, float)) else round(d_body_min * math.pi, 2)
-    circ_body_max = dim.get("circ_body_max_mm", round(d_body_max * math.pi, 2)) if isinstance(dim.get("circ_body_max_mm"), (int, float)) else round(d_body_max * math.pi, 2)
+    circ_end_min = dim.get("circ_end_min_mm") if isinstance(dim.get("circ_end_min_mm"), (int, float)) else (round(d_end_min * math.pi, 2) if has_d_end else None)
+    circ_end_max = dim.get("circ_end_max_mm") if isinstance(dim.get("circ_end_max_mm"), (int, float)) else (round(d_end_max * math.pi, 2) if has_d_end else None)
+    circ_body_min = dim.get("circ_body_min_mm") if isinstance(dim.get("circ_body_min_mm"), (int, float)) else (round(d_body_min * math.pi, 2) if has_d_body else None)
+    circ_body_max = dim.get("circ_body_max_mm") if isinstance(dim.get("circ_body_max_mm"), (int, float)) else (round(d_body_max * math.pi, 2) if has_d_body else None)
 
     ovality_end = dim.get("ovality_end_mm", 3.05 if is_botas else 6.10)
     if not isinstance(ovality_end, (int, float)):
@@ -931,14 +955,17 @@ def get_comprehensive_itp_specification(pipe_config: Optional[Dict[str, Any]] = 
     squareness_max = dim.get("pipe_end_squareness_max_mm", 1.6)
 
     # Weld geometry
-    weld_h_val = weld.get("weld_height_inside_mm")
-    weld_h_max = weld_h_val if isinstance(weld_h_val, (int, float)) else (2.625 if is_botas else 3.50)
+    weld_h_in_val = weld.get("weld_height_inside_mm")
+    weld_h_in = weld_h_in_val if isinstance(weld_h_in_val, (int, float)) else (2.625 if is_botas else 3.50)
+    weld_h_out_val = weld.get("weld_height_outside_mm")
+    weld_h_out = weld_h_out_val if isinstance(weld_h_out_val, (int, float)) else (3.375 if is_botas else 4.50)
+    weld_h_max = max(weld_h_in, weld_h_out)
 
     rad_val = weld.get("radial_offset_max_mm")
     radial_offset = rad_val if isinstance(rad_val, (int, float)) else (1.125 if is_botas else (1.50 if t_mm <= 15.0 else round(0.10 * t_mm, 2)))
 
     peak_val = dim.get("pipe_end_peaking_max_mm")
-    peaking_max = peak_val if isinstance(peak_val, (int, float)) else (1.50 if is_botas else round(d_mm * 0.0015, 2))
+    peaking_max = peak_val if isinstance(peak_val, (int, float)) else 3.20
 
     mis_val = weld.get("misalignment_max_mm")
     misalignment_max = mis_val if isinstance(mis_val, (int, float)) else (2.25 if is_botas else 3.0)
@@ -1278,13 +1305,19 @@ def get_comprehensive_itp_specification(pipe_config: Optional[Dict[str, Any]] = 
             "test_name": "Kaynak Dikiş Yüksekliği (Weld Reinforcement Height - Inside & Outside)",
             "standard_frequency": "Her kaynaklı boruda %100 dikiş boyunca mastar ve optik ölçüm ile",
             "standard_frequency_en": "100% of pipes along full weld seam",
-            "standard_acceptance_criteria": f"İç/Dış Kaynak Yüksekliği: 0.50 mm - {weld_h_max:.2f} mm | Eksenel Kaçıklık ≤ {misalignment_max:.2f} mm (BOTAŞ Çizelge 4)",
+            "standard_acceptance_criteria": f"İç Kaynak Yüksekliği ≤ {weld_h_in:.2f} mm, Dış Kaynak Yüksekliği ≤ {weld_h_out:.2f} mm | Eksenel Kaçıklık ≤ {misalignment_max:.2f} mm (BOTAŞ Çizelge 4)",
             "clause_ref": "BOTAŞ Madde 8.8.4 & Çizelge 4 / API 5L Madde 9.13 & Çizelge 16",
             "table_ref": "BOTAŞ Çizelge 4 / API 5L Çizelge 16",
             "ndt_method_standard": "Kaynak Dikiş Yüksekliği Mastarları / Lazer Profilometre",
-            "ndt_acceptance_level": f"İç/Dış Yükseklik ≤ {weld_h_max:.2f} mm, Kaçıklık ≤ {misalignment_max:.2f} mm",
-            "calculated_target_str": f"İç/Dış Kaynak Yüksekliği ≤ {weld_h_max:.2f} mm | Eksenel Kaçıklık ≤ {misalignment_max:.2f} mm",
-            "calculated_targets": {"max_weld_height_mm": weld_h_max, "min_weld_height_mm": 0.50, "max_misalignment_mm": misalignment_max},
+            "ndt_acceptance_level": f"İç ≤ {weld_h_in:.2f} mm, Dış ≤ {weld_h_out:.2f} mm, Kaçıklık ≤ {misalignment_max:.2f} mm",
+            "calculated_target_str": f"İç ≤ {weld_h_in:.2f} mm, Dış ≤ {weld_h_out:.2f} mm | Eksenel Kaçıklık ≤ {misalignment_max:.2f} mm",
+            "calculated_targets": {
+                "max_weld_height_inside_mm": weld_h_in,
+                "max_weld_height_outside_mm": weld_h_out,
+                "max_weld_height_mm": weld_h_max,
+                "min_weld_height_mm": 0.50,
+                "max_misalignment_mm": misalignment_max,
+            },
             "is_mandatory": True,
         })
         master_list.append({
@@ -1334,70 +1367,110 @@ def get_comprehensive_itp_specification(pipe_config: Optional[Dict[str, Any]] = 
         })
 
     # 20. Diameter - Pipe Ends
+    if has_d_end:
+        d_end_criteria = f"Uç Çapı Kabul Aralığı: {d_end_min:.2f} mm - {d_end_max:.2f} mm ({'+' if d_end_max>=d_mm else ''}{d_end_max-d_mm:.2f} / {d_end_min-d_mm:.2f} mm)"
+        d_end_level = f"Uç Çapı: {d_end_min:.2f} mm - {d_end_max:.2f} mm"
+        d_end_target_str = f"Uç Çapı: {d_end_min:.2f} mm - {d_end_max:.2f} mm (Nominal {d_mm:.1f} mm)"
+        d_end_targets = {"d_end_min_mm": d_end_min, "d_end_max_mm": d_end_max, "nominal_od_mm": d_mm}
+    else:
+        d_end_criteria = "Uç Çapı: Anlaşmaya bağlıdır (API 5L D > 1422 mm)"
+        d_end_level = d_end_criteria
+        d_end_target_str = d_end_criteria
+        d_end_targets = {"nominal_od_mm": d_mm}
+
     master_list.append({
         "test_key": "dimensional_diameter_ends",
         "category": "Boyutsal & Geometri",
         "test_name": "Boru Ucu Dış Çap Toleransı (Diameter Tolerance - Pipe Ends)",
         "standard_frequency": "Her borunun her iki ucunda (%100)" if is_botas else "Vardiyada en az 4 saatte bir ve soğuk genişletilen her boruda",
         "standard_frequency_en": "100% of pipe ends",
-        "standard_acceptance_criteria": f"Uç Çapı Kabul Aralığı: {d_end_min:.2f} mm - {d_end_max:.2f} mm ({'+' if d_end_max>=d_mm else ''}{d_end_max-d_mm:.2f} / {d_end_min-d_mm:.2f} mm)",
+        "standard_acceptance_criteria": d_end_criteria,
         "clause_ref": "BOTAŞ Şartnamesi Madde 5.1 & 8.1.2.4" if is_botas else "API 5L Madde 9.11.1 & Çizelge 10",
         "table_ref": "BOTAŞ Madde 5.1" if is_botas else f"{freq_tbl} / Çizelge 10",
         "ndt_method_standard": "Pi-Mezura (Pi-Tape) / Kumpas / Lazer Çapölçer",
-        "ndt_acceptance_level": f"Uç Çapı: {d_end_min:.2f} mm - {d_end_max:.2f} mm",
-        "calculated_target_str": f"Uç Çapı: {d_end_min:.2f} mm - {d_end_max:.2f} mm (Nominal {d_mm:.1f} mm)",
-        "calculated_targets": {"d_end_min_mm": d_end_min, "d_end_max_mm": d_end_max, "nominal_od_mm": d_mm},
+        "ndt_acceptance_level": d_end_level,
+        "calculated_target_str": d_end_target_str,
+        "calculated_targets": d_end_targets,
         "is_mandatory": True,
     })
 
     # 21. Diameter - Pipe Body
+    if has_d_body:
+        d_body_criteria = f"Gövde Çapı Kabul Aralığı: {d_body_min:.2f} mm - {d_body_max:.2f} mm ({'+' if d_body_max>=d_mm else ''}{d_body_max-d_mm:.2f} / {d_body_min-d_mm:.2f} mm)"
+        d_body_level = f"Gövde Çapı: {d_body_min:.2f} mm - {d_body_max:.2f} mm (±{dia_body_tol:.1f} mm)"
+        d_body_target_str = f"Gövde Çapı: {d_body_min:.2f} mm - {d_body_max:.2f} mm (Nominal {d_mm:.1f} mm)"
+        d_body_targets = {"d_body_min_mm": d_body_min, "d_body_max_mm": d_body_max, "nominal_od_mm": d_mm}
+    else:
+        d_body_criteria = "Gövde Çapı: Anlaşmaya bağlıdır (API 5L D > 1422 mm)"
+        d_body_level = d_body_criteria
+        d_body_target_str = d_body_criteria
+        d_body_targets = {"nominal_od_mm": d_mm}
+
     master_list.append({
         "test_key": "dimensional_diameter_body",
         "category": "Boyutsal & Geometri",
         "test_name": "Boru Gövdesi Dış Çap Toleransı (Diameter Tolerance - Pipe Body)",
         "standard_frequency": "D ≥ 20\" borularda istisnasız %100 tüm borular; D < 20\" borularda vardiya başı / periyodik" if is_botas else "Vardiya başına en az her 4 saatte bir ve her parti boruda",
         "standard_frequency_en": "100% of pipes for D >= 20\"" if is_botas else "At least once per 4 hours per operating shift",
-        "standard_acceptance_criteria": f"Gövde Çapı Kabul Aralığı: {d_body_min:.2f} mm - {d_body_max:.2f} mm ({'+' if d_body_max>=d_mm else ''}{d_body_max-d_mm:.2f} / {d_body_min-d_mm:.2f} mm)",
+        "standard_acceptance_criteria": d_body_criteria,
         "clause_ref": "BOTAŞ Şartnamesi Madde 5.1 & 8.1.2.4" if is_botas else "API 5L Madde 9.11.1 & Çizelge 10",
         "table_ref": "BOTAŞ Madde 5.1" if is_botas else f"{freq_tbl} / Çizelge 10",
         "ndt_method_standard": "Pi-Mezura (Pi-Tape) / Optik Çap Ölçer",
-        "ndt_acceptance_level": f"Gövde Çapı: {d_body_min:.2f} mm - {d_body_max:.2f} mm (±{dia_body_tol:.1f} mm)",
-        "calculated_target_str": f"Gövde Çapı: {d_body_min:.2f} mm - {d_body_max:.2f} mm (Nominal {d_mm:.1f} mm)",
-        "calculated_targets": {"d_body_min_mm": d_body_min, "d_body_max_mm": d_body_max, "nominal_od_mm": d_mm},
+        "ndt_acceptance_level": d_body_level,
+        "calculated_target_str": d_body_target_str,
+        "calculated_targets": d_body_targets,
         "is_mandatory": True,
     })
 
     # 22. Circumference - Pipe Ends
+    if circ_end_min is not None and circ_end_max is not None:
+        c_end_criteria = f"Boru Ucu Çevre Kabul Aralığı: {circ_end_min:.1f} mm - {circ_end_max:.1f} mm (π·D_end)"
+        c_end_level = f"Uç Çevresi: {circ_end_min:.1f} mm - {circ_end_max:.1f} mm"
+        c_end_targets = {"circ_end_min_mm": circ_end_min, "circ_end_max_mm": circ_end_max, "nominal_circ_mm": round(math.pi * d_mm, 2)}
+    else:
+        c_end_criteria = "Uç Çevresi: Anlaşmaya bağlıdır (API 5L D > 1422 mm)"
+        c_end_level = c_end_criteria
+        c_end_targets = {"nominal_circ_mm": round(math.pi * d_mm, 2)}
+
     master_list.append({
         "test_key": "dimensional_circumference_ends",
         "category": "Boyutsal & Geometri",
         "test_name": "Boru Çevre Toleransı - Boru Ucu (Circumference Tolerance - Pipe Ends)",
         "standard_frequency": "Her borunun her iki ucunda (%100)",
         "standard_frequency_en": "100% of pipe ends",
-        "standard_acceptance_criteria": f"Boru Ucu Çevre Kabul Aralığı: {circ_end_min:.1f} mm - {circ_end_max:.1f} mm (π·D_end)",
+        "standard_acceptance_criteria": c_end_criteria,
         "clause_ref": "BOTAŞ Şartnamesi Madde 5.1 / API 5L Madde 9.11.1",
         "table_ref": "BOTAŞ Madde 5.1 / API 5L Çizelge 10",
         "ndt_method_standard": "Kalibreli Pi-Mezura (Pi-Tape)",
-        "ndt_acceptance_level": f"Uç Çevresi: {circ_end_min:.1f} mm - {circ_end_max:.1f} mm",
-        "calculated_target_str": f"Uç Çevresi: {circ_end_min:.1f} mm - {circ_end_max:.1f} mm",
-        "calculated_targets": {"circ_end_min_mm": circ_end_min, "circ_end_max_mm": circ_end_max, "nominal_circ_mm": round(math.pi * d_mm, 2)},
+        "ndt_acceptance_level": c_end_level,
+        "calculated_target_str": c_end_level,
+        "calculated_targets": c_end_targets,
         "is_mandatory": True,
     })
 
     # 23. Circumference - Pipe Body
+    if circ_body_min is not None and circ_body_max is not None:
+        c_body_criteria = f"Boru Gövdesi Çevre Kabul Aralığı: {circ_body_min:.1f} mm - {circ_body_max:.1f} mm (π·D_body)"
+        c_body_level = f"Gövde Çevresi: {circ_body_min:.1f} mm - {circ_body_max:.1f} mm"
+        c_body_targets = {"circ_body_min_mm": circ_body_min, "circ_body_max_mm": circ_body_max, "nominal_circ_mm": round(math.pi * d_mm, 2)}
+    else:
+        c_body_criteria = "Gövde Çevresi: Anlaşmaya bağlıdır (API 5L D > 1422 mm)"
+        c_body_level = c_body_criteria
+        c_body_targets = {"nominal_circ_mm": round(math.pi * d_mm, 2)}
+
     master_list.append({
         "test_key": "dimensional_circumference_body",
         "category": "Boyutsal & Geometri",
         "test_name": "Boru Çevre Toleransı - Gövde (Circumference Tolerance - Pipe Body)",
         "standard_frequency": "D ≥ 20\" borularda %100 tüm borular; D < 20\" borularda vardiya başı / periyodik",
         "standard_frequency_en": "100% of pipes for D >= 20\"",
-        "standard_acceptance_criteria": f"Boru Gövdesi Çevre Kabul Aralığı: {circ_body_min:.1f} mm - {circ_body_max:.1f} mm (π·D_body)",
+        "standard_acceptance_criteria": c_body_criteria,
         "clause_ref": "BOTAŞ Şartnamesi Madde 5.1 / API 5L Madde 9.11.1",
         "table_ref": "BOTAŞ Madde 5.1 / API 5L Çizelge 10",
         "ndt_method_standard": "Kalibreli Pi-Mezura (Pi-Tape)",
-        "ndt_acceptance_level": f"Gövde Çevresi: {circ_body_min:.1f} mm - {circ_body_max:.1f} mm",
-        "calculated_target_str": f"Gövde Çevresi: {circ_body_min:.1f} mm - {circ_body_max:.1f} mm",
-        "calculated_targets": {"circ_body_min_mm": circ_body_min, "circ_body_max_mm": circ_body_max, "nominal_circ_mm": round(math.pi * d_mm, 2)},
+        "ndt_acceptance_level": c_body_level,
+        "calculated_target_str": c_body_level,
+        "calculated_targets": c_body_targets,
         "is_mandatory": True,
     })
 

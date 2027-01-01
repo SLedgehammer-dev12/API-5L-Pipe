@@ -1,3 +1,37 @@
+# Sürüm Notları / Release Notes - v2.17.0
+
+**Tarih / Date:** 2027-01-01
+**Odak / Focus:** Güvenlik-Kritik QA/QC Düzeltmeleri, Güvenlik Sertleştirme, Performans, Toplu MTC Doğrulama, API 5L Ek H & Ek G
+
+## Yenilikler ve Düzeltmeler / What's New & Fixed
+
+### 1. Güvenlik-Kritik Mühendislik ve Doğruluk (#1, #2, #5, #6)
+- **Ortak API 5L Tablo 11 Et Kalınlığı Toleransları & BOTAŞ Hidrostatik Faktörü:** `WallThicknessEngine.compute_wall_thickness_tolerances()` üzerinden `DeratingEngine`, `PipeQAQCEngine` ve `WallThicknessEngine` birebir aynı API 5L Tablo 11 ve BOTAŞ 5120_R7 Madde 5.5 toleranslarını kullanıyor; `DeratingEngine` BOTAŞ varsayılan hidrostatik test faktörü `%100 SMYS` (Madde 8.4) olarak düzeltildi.
+- **Global ASME Tablo Koruması & Toleranslı Fallback:** `WallThicknessEngine.calculate_wall_thickness()` artık global `ASME_B36_10_TABLE` / `ASME_B36_19_TABLE` listelerini mutasyona uğratmıyor ve tablo üstü kalınlıklarda negatif toleransı kapsayan güvenli kalınlık seçiyor.
+- **HTTP 500 Çökme Korumaları:** `D > 1422 mm` (>56") API 5L borularında `"Anlaşmaya bağlıdır."` toleransları `core/test_plan.py` ve `core/verification_engine.py` içinde güvenli işleniyor; boş/Türkçe virgüllü MTC değerleri normalize ediliyor; global `@app.exception_handler(ValueError)` geçersiz sayısal girdilerde HTTP `400` döndürüyor.
+- **ITP Yanlış Red Düzeltmeleri:** Kaynak dikiş yüksekliği (iç/dış ayrı + `t > 13 mm` bağlam temizleme), BOTAŞ tepeleşme/peaking (`3.20 mm` ile hizalı sayısal kontrol) ve ERW çapak alma (`oyuk ≤ 0.15 mm` / `iç çapak ≤ 1.10 mm` ayrımı) kuralları düzeltildi.
+
+### 2. Güvenlik ve Sağlamlaştırma (#7, #8, #14)
+- **CSRF Koruması:** `POST /api/itp/upload-and-audit` ve yeni `POST /api/verify-batch` endpoint'leri `_require_local_csrf(request)` ile korunuyor (`X-CSRF-Token`).
+- **Excel Formül Enjeksiyonu Koruması:** `safe_excel_text()` ve `sanitize_workbook()` `core/_excel_style.py`'ye taşındı ve tüm 11 Excel dışa aktarımına uygulandı.
+- **Matris PDF XML Kaçışı & Updater Sertleştirme:** `PDFExporter.export_matrix_pdf` tüm dinamik metinleri `_p_esc()` ile kaçışlıyor; `core/updater.py` semver ve `https://github.com/SLedgehammer-dev12/API-5L-Pipe/releases` doğrulaması yapıyor; arayüzde `esc()` + `rel="noopener noreferrer"` uygulanıyor.
+- **HTTP Güvenlik Başlıkları & Ertelenmiş Three.js:** `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` ve `Content-Security-Policy` middleware'i eklendi; Three.js/OrbitControls `defer crossorigin="anonymous"` ile yükleniyor.
+
+### 3. Performans, UX ve i18n (#3, #4, #9, #10, #11, #12, #13)
+- Sekme 6 proje/EN 10204 3.1 sertifika alanları açılışta ve `.pipeproj` içe aktarmada `populateProjectMetadataForm()` ile yükleniyor (sessiz veri kaybı giderildi).
+- Sekme 5 `"+ Dokümandaki Boruyu Projeye Ekle"` butonu ölü fonksiyonlar yerine `await calculateAndRenderAll()` çağırıyor.
+- Gizli sekmelerde 60fps canvas/API çağrıları ertelendi (`schematicDirty`, `testPlanDirty`); matris sütun seçimi `highlightActivePipeColumn()` ile yerinde güncelleniyor.
+- WebGL GPU bellek sızıntıları (`gridHelper`, `Line`/`LineSegments`, `OrbitControls`, `forceContextLoss`) ve 40ms `setTimeout` yarışı giderildi.
+- `ITPAuditEngine` anahtar kelimeleri ve yüklenen satırlar bir kez normalize ediliyor; `pipes` listeleri `max_length=100` ile sınırlandı; ağır hesaplar `run_in_threadpool` içine alındı.
+- `templates/report_template.html` bozuk satır kapanışı ve yetim hücre düzeltildi; TR/EN dil seçici vurgusu, `<html lang>`, matris yeniden çizimi, Excel hata/i18n koruması, dar ekran sticky sütunları ve modal `Escape`/ARIA desteği eklendi.
+
+### 4. Yeni Mühendislik Yetenekleri (#15, #16, #17)
+- **Toplu Çoklu Döküm (Batch Multi-Heat) MTC Doğrulama:** `GET /api/verify-batch/template` (.xlsx şablon) ve `POST /api/verify-batch` (.xlsx/.csv, maks. 500 satır) + Sekme 3 lot özet tablosu ve satır detay inceleme.
+- **API 5L Ek H (Sour Service / H₂S):** `sour_service` bayrağı, Tablo H.1 kimya üst limitleri, `250 HV10 (Annex H)` sertlik sınırı, NACE TM0284 HIC (`CLR/CTR/CSR`) ve NACE TM0177 SSC kontrolleri + Boru Ekleme modalı seçeneği.
+- **API 5L Ek G Sünek Çatlak Durdurma ($C_{v,\text{arrest}}$):** Battelle basitleştirilmiş SI denklemi, X80+ düzeltmesi ve Tablo 22 alt-boyut $\Delta T$ sıcaklık kayması hesabı + KPI kartı gösterimi.
+
+---
+
 # Sürüm Notları / Release Notes - v2.16.0
 
 **Tarih / Date:** 2026-12-19

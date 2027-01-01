@@ -8,7 +8,7 @@ import unittest
 
 from fastapi.testclient import TestClient
 
-from app import app
+from app import _APP_CSRF_TOKEN, app
 from core.excel_exporter import ExcelExporter
 from core.pipe_qaqc_engine import PipeQAQCEngine
 from core.project_manager import ProjectManager
@@ -284,19 +284,19 @@ class TestPipeQAQCSuite(unittest.TestCase):
         self.assertEqual(api_welded_thick['t_min_mm'], 16.5)
 
     def test_09b_wall_thickness_tolerance_safety_flag(self):
-        """Guards the is_nominal_sufficient flag: tolerance-adjusted minimum (not nominal) decides safety."""
+        """Guards that fallback nominal thickness satisfies t_req even after negative mill tolerance."""
         # High pressure pushes t_req beyond the schedule table; the dynamically
-        # appended nominal satisfies t_req nominally but NOT after mill under-tolerance.
-        res_unsafe = WallThicknessEngine.calculate_wall_thickness(
+        # synthesized fallback step must satisfy t_req AFTER mill under-tolerance.
+        res_high = WallThicknessEngine.calculate_wall_thickness(
             '48"', 'X70', design_pressure_bar=200.0, design_factor_f=0.72,
             standard_code='ASME B31.8 / ASME B31.4', manufacturing_process='SAWL',
             location_type='Pipeline'
         )
-        calc = res_unsafe['calculation_results']
+        calc = res_high['calculation_results']
         self.assertGreater(calc['tolerance_percent_used'], 0.0)
-        self.assertGreaterEqual(calc['selected_nominal_thickness_asme_b36_10_mm'], calc['t_required_asme_b31_8_mm'])
-        self.assertLess(calc['negative_tolerance_min_mm'], calc['t_required_asme_b31_8_mm'])
-        self.assertFalse(calc['is_nominal_sufficient'])
+        self.assertGreater(calc['selected_nominal_thickness_asme_b36_10_mm'], calc['t_required_asme_b31_8_mm'])
+        self.assertGreaterEqual(calc['negative_tolerance_min_mm'], calc['t_required_asme_b31_8_mm'])
+        self.assertTrue(calc['is_nominal_sufficient'])
 
         # Sane scenario: tolerance-adjusted minimum still covers t_req -> flag stays True.
         res_safe = WallThicknessEngine.calculate_wall_thickness(
@@ -843,7 +843,11 @@ class TestPipeQAQCSuite(unittest.TestCase):
         self.assertGreaterEqual(len(r_freq.json()['master_specification']), 20)
 
         # 2. Upload & Audit POST (Demo Mode)
-        r_demo = self.client.post('/api/itp/upload-and-audit', data={'use_demo': 'true'})
+        r_demo = self.client.post(
+            '/api/itp/upload-and-audit',
+            data={'use_demo': 'true'},
+            headers={'X-CSRF-Token': _APP_CSRF_TOKEN},
+        )
         self.assertEqual(r_demo.status_code, 200)
         res_data = r_demo.json()
         self.assertEqual(res_data['status'], 'success')
@@ -1086,7 +1090,8 @@ class TestPipeQAQCSuite(unittest.TestCase):
         # 2. Upload endpoint rejects invalid extensions
         r_bad_ext = self.client.post(
             '/api/itp/upload-and-audit',
-            files={'file': ('document.exe', b'bad content', 'application/octet-stream')}
+            files={'file': ('document.exe', b'bad content', 'application/octet-stream')},
+            headers={'X-CSRF-Token': _APP_CSRF_TOKEN},
         )
         self.assertEqual(r_bad_ext.status_code, 400)
         self.assertIn("Geçersiz dosya formatı", r_bad_ext.json()['message'])
@@ -1615,7 +1620,8 @@ class TestPipeQAQCSuite(unittest.TestCase):
         resp_invalid_ext = self.client.post(
             "/api/itp/upload-and-audit",
             files={"file": ("invalid_script.exe", b"binary content", "application/octet-stream")},
-            data={"pipe_config_json": "{}"}
+            data={"pipe_config_json": "{}"},
+            headers={"X-CSRF-Token": _APP_CSRF_TOKEN},
         )
         self.assertEqual(resp_invalid_ext.status_code, 400)
         self.assertIn("Geçersiz dosya formatı", resp_invalid_ext.json().get("message", ""))
@@ -1623,7 +1629,8 @@ class TestPipeQAQCSuite(unittest.TestCase):
         # 2. Demo upload fallback
         resp_demo = self.client.post(
             "/api/itp/upload-and-audit",
-            data={"use_demo": "true", "pipe_config_json": "{}"}
+            data={"use_demo": "true", "pipe_config_json": "{}"},
+            headers={"X-CSRF-Token": _APP_CSRF_TOKEN},
         )
         self.assertEqual(resp_demo.status_code, 200)
         self.assertEqual(resp_demo.json()["status"], "success")
@@ -3753,8 +3760,10 @@ class TestPipeQAQCSuite(unittest.TestCase):
         # 1. Tolerance Lookups (API 5L Table 11 & BOTAŞ 8.1.2.4)
         tols_botas_thick = DeratingEngine.get_wall_thickness_tolerances(1219.0, 16.0, "SAWH", is_botas=True)
         self.assertEqual(tols_botas_thick["tol_neg_mm"], -0.15)
-        self.assertEqual(tols_botas_thick["tol_pos_pct"], 10.0)
+        self.assertEqual(tols_botas_thick["tol_pos_mm"], 1.5)
+        self.assertEqual(tols_botas_thick["tol_pos_pct"], 9.375)
         self.assertEqual(tols_botas_thick["t_min_allowed_mm"], 15.85)
+        self.assertEqual(tols_botas_thick["t_max_allowed_mm"], 17.5)
 
         tols_botas_standard = DeratingEngine.get_wall_thickness_tolerances(1219.0, 14.30, "SAWH", is_botas=True)
         self.assertEqual(tols_botas_standard["tol_neg_mm"], -0.15)
@@ -3984,6 +3993,493 @@ class TestPipeQAQCSuite(unittest.TestCase):
         self.assertIn("Boru_Kalite_Guvence_Kabul_Matrisi_", resp_pdf_api.headers["content-disposition"])
         self.assertGreater(len(resp_pdf_api.content), 20000)
         self.assertTrue(resp_pdf_api.content.startswith(b"%PDF-"))
+
+    def test_wall_thickness_tolerance_parity_and_botas_hydro_factor(self):
+        from core.derating_engine import DeratingEngine
+        from core.pipe_qaqc_engine import PipeQAQCEngine
+        from core.wall_thickness_engine import WallThicknessEngine
+
+        cases = [
+            ("SAWH", 4.0),
+            ("SAWH", 10.0),
+            ("SAWH", 16.0),
+            ("SAWH", 23.80),
+            ("SAWH", 25.0),
+            ("SMLS", 3.5),
+            ("SMLS", 12.70),
+            ("SMLS", 26.0),
+        ]
+        for proc, wall_t in cases:
+            for is_botas in (False, True):
+                std = "BOTAŞ" if is_botas else "API 5L"
+                shared = WallThicknessEngine.compute_wall_thickness_tolerances(wall_t, proc, is_botas=is_botas)
+                der = DeratingEngine.get_wall_thickness_tolerances(1219.0, wall_t, proc, is_botas=is_botas)
+                qaqc = PipeQAQCEngine.calculate_pipe_qc(
+                    diameter_inch='48"',
+                    diameter_mm=1219.0,
+                    wall_thickness_mm=wall_t,
+                    material_grade="X65",
+                    manufacturing_process=proc,
+                    standard_type=std,
+                )
+                wt_tol = qaqc["wall_thickness_tolerance"]
+                self.assertEqual(der["t_min_allowed_mm"], shared["t_min_allowed_mm"])
+                self.assertEqual(der["t_max_allowed_mm"], shared["t_max_allowed_mm"])
+                self.assertEqual(wt_tol["min_mm"], round(shared["t_min_allowed_mm"], 2))
+                self.assertEqual(wt_tol["max_mm"], round(shared["t_max_allowed_mm"], 2))
+
+        res_reject = DeratingEngine.calculate_derating(
+            diameter_mm=1219.0,
+            wall_thickness_mm=23.80,
+            manufacturing_process="SAWH",
+            standard_code="API 5L",
+            actual_measured_thickness_mm=22.00,
+        )
+        self.assertFalse(res_reject["is_compliant"])
+        self.assertEqual(res_reject["t_min_allowed_mm"], 22.3)
+        self.assertEqual(res_reject["t_max_allowed_mm"], 25.3)
+
+        res_hydro = DeratingEngine.calculate_derating(
+            diameter_mm=1219.0,
+            wall_thickness_mm=14.30,
+            material_grade="X65",
+            standard_code="BOTAŞ",
+        )
+        self.assertGreaterEqual(res_hydro["hydro_smys_nom_pct"], 99.9)
+        self.assertGreater(res_hydro["hydro_smys_min_pct"], 100.0)
+        self.assertTrue(res_hydro["is_hydro_stress_critical"])
+        self.assertEqual(res_hydro["checks"][1]["status"], "WARNING")
+
+    def test_wall_thickness_no_global_table_mutation_and_tolerance_fallback(self):
+        from core.database import ASME_B36_10_TABLE
+        from core.wall_thickness_engine import WallThicknessEngine
+
+        before = list(ASME_B36_10_TABLE["48"])
+        res_high = WallThicknessEngine.calculate_wall_thickness(
+            diameter_inch='48"',
+            material_grade="X65",
+            design_pressure_bar=180.0,
+            design_factor_f=0.72,
+            standard_code="ASME B31.8",
+            apply_negative_tolerance=True,
+        )
+        calc_high = res_high["calculation_results"]
+        self.assertEqual(ASME_B36_10_TABLE["48"], before)
+        self.assertTrue(calc_high["is_nominal_sufficient"])
+        self.assertGreaterEqual(calc_high["negative_tolerance_min_mm"], calc_high["t_required_asme_b31_8_mm"])
+
+        res_tol = WallThicknessEngine.calculate_wall_thickness(
+            diameter_inch='48"',
+            material_grade="X65",
+            design_pressure_bar=160.0,
+            design_factor_f=0.72,
+            standard_code="ASME B31.8",
+            apply_negative_tolerance=True,
+            manual_negative_tolerance_percent=12.5,
+        )
+        calc_tol = res_tol["calculation_results"]
+        self.assertEqual(ASME_B36_10_TABLE["48"], before)
+        self.assertTrue(calc_tol["is_nominal_sufficient"])
+        self.assertGreaterEqual(calc_tol["negative_tolerance_min_mm"], calc_tol["t_required_asme_b31_8_mm"])
+
+    def test_project_metadata_form_hydration_wiring(self):
+        import os
+
+        root = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root, "static", "js", "app.js"), encoding="utf-8") as f:
+            js = f.read()
+        with open(os.path.join(root, "templates", "index.html"), encoding="utf-8") as f:
+            html = f.read()
+
+        self.assertIn("function populateProjectMetadataForm()", js)
+        self.assertGreaterEqual(js.count("populateProjectMetadataForm();"), 2)
+
+        meta_ids = [
+            "meta-project-name",
+            "meta-project-no",
+            "meta-line-name",
+            "meta-client",
+            "meta-prepared",
+            "meta-checked",
+            "meta-revision",
+            "meta-date",
+            "meta-heat-number",
+            "meta-cert-number",
+            "meta-quantity",
+            "meta-order-number",
+            "meta-inspection-company",
+        ]
+        for meta_id in meta_ids:
+            self.assertIn(f'"{meta_id}"', js)
+            self.assertIn(f'id="{meta_id}"', html)
+
+    def test_tab5_add_detected_pipe_recalculates(self):
+        import os
+
+        root = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root, "static", "js", "app.js"), encoding="utf-8") as f:
+            js = f.read()
+
+        self.assertNotIn("renderProjectPipes", js)
+        self.assertNotIn("updatePipeTabs", js)
+        start = js.index('btnAddPipe.addEventListener("click", async () => {')
+        end = js.index("if (btnExportExcel) {", start)
+        handler = js[start:end]
+        self.assertIn("await calculateAndRenderAll();", handler)
+        self.assertIn("btnAddPipe.disabled = true;", handler)
+        self.assertIn("btnAddPipe.disabled = false;", handler)
+
+    def test_large_diameter_api5l_mtc_edge_inputs_and_export_400(self):
+        resp_ref = self.client.get(
+            "/api/itp/reference-frequencies?diameter_mm=1524&wall_thickness_mm=15.88&standard_type=API"
+        )
+        self.assertEqual(resp_ref.status_code, 200)
+
+        resp_d60 = self.client.post("/api/verify", json={
+            "pipe_config": {
+                "diameter_inch": '60"',
+                "diameter_mm": 1524.0,
+                "wall_thickness_mm": 15.88,
+                "material_grade": "X65",
+                "standard_type": "API 5L",
+            },
+            "actual_data": {
+                "diameter_end_actual": 1524.0,
+                "diameter_body_actual": 1524.0,
+            },
+        })
+        self.assertEqual(resp_d60.status_code, 200)
+
+        resp_comma = self.client.post("/api/verify", json={
+            "pipe_config": {
+                "diameter_inch": '48"',
+                "diameter_mm": 1219.0,
+                "wall_thickness_mm": 14.30,
+                "material_grade": "X65",
+                "standard_type": "API 5L",
+            },
+            "actual_data": {
+                "C": "",
+                "yield_strength_actual": "485,5",
+            },
+        })
+        self.assertEqual(resp_comma.status_code, 200)
+        yield_checks = [
+            c for c in resp_comma.json()["verification"]["checks"]
+            if "Akma" in c["parameter"]
+        ]
+        self.assertTrue(any("485.5" in str(c["actual_value"]) for c in yield_checks))
+
+        resp_bad_c = self.client.post("/api/verify", json={
+            "pipe_config": {
+                "diameter_inch": '48"',
+                "diameter_mm": 1219.0,
+                "wall_thickness_mm": 14.30,
+                "material_grade": "X65",
+                "standard_type": "API 5L",
+            },
+            "actual_data": {"C": "invalid"},
+        })
+        self.assertEqual(resp_bad_c.status_code, 400)
+
+        resp_bevel = self.client.post("/api/export-bevel-excel", json={
+            "bevel_data": {"diameter_mm": -100}
+        })
+        self.assertEqual(resp_bevel.status_code, 400)
+
+        resp_derating = self.client.post("/api/export-derating-excel", json={
+            "derating_data": {"design_factor_f": 72}
+        })
+        self.assertEqual(resp_derating.status_code, 400)
+
+    def test_matrix_pdf_xml_escaping_and_updater_url_validation(self):
+        import os
+
+        from core.pdf_exporter import PDFExporter
+        from core.updater import _safe_github_release_url
+
+        pipe = PipeQAQCEngine.calculate_pipe_qc(
+            diameter_inch='48"',
+            diameter_mm=1219.0,
+            wall_thickness_mm=14.30,
+            material_grade="X65",
+            manufacturing_process="SAWH",
+            standard_type="BOTAŞ",
+        )
+        pipe["input_summary"]["design_factor_str"] = "0.72 & <a href='http://evil'>x</a>"
+        pdf_buf = PDFExporter.export_matrix_pdf(
+            project_info={
+                "project_name": "Oil & Gas <Pipeline> & Test",
+                "project_no": "P&1 <script>",
+                "revision": "Rev. 0 & 1",
+                "standard": "BOTAŞ & API 5L",
+            },
+            pipes_data=[pipe],
+            lang="tr",
+        )
+        pdf_bytes = pdf_buf.getvalue()
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+        self.assertGreater(len(pdf_bytes), 5000)
+
+        self.assertEqual(
+            _safe_github_release_url("https://github.com/SLedgehammer-dev12/API-5L-Pipe/releases/tag/v2.16.0"),
+            "https://github.com/SLedgehammer-dev12/API-5L-Pipe/releases/tag/v2.16.0",
+        )
+        self.assertIsNone(_safe_github_release_url("javascript:alert(1)"))
+        self.assertIsNone(_safe_github_release_url("http://github.com/SLedgehammer-dev12/API-5L-Pipe/releases/tag/v2.16.0"))
+        self.assertIsNone(_safe_github_release_url("https://evil.example/SLedgehammer-dev12/API-5L-Pipe/releases/tag/v2.16.0"))
+
+        root = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root, "static", "js", "app.js"), encoding="utf-8") as f:
+            js = f.read()
+        self.assertIn("esc(data.latest_version)", js)
+        self.assertIn('rel="noopener noreferrer"', js)
+
+    def test_hidden_tab_lazy_visualizers_and_inplace_column_highlight(self):
+        import os
+
+        root = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root, "static", "js", "app.js"), encoding="utf-8") as f:
+            js = f.read()
+        with open(os.path.join(root, "templates", "index.html"), encoding="utf-8") as f:
+            html = f.read()
+
+        self.assertIn("let schematicDirty = false;", js)
+        self.assertIn("let testPlanDirty = false;", js)
+        self.assertIn("function highlightActivePipeColumn(idx)", js)
+        self.assertIn("highlightActivePipeColumn(idx);", js)
+        self.assertIn("function updateVisualizers(pipeData, force = false)", js)
+        self.assertIn("async function loadTestPlan(force = false)", js)
+        self.assertIn("schematicDirty", html)
+        self.assertIn("testPlanDirty", html)
+
+    def test_webgl_disposal_and_specimen_modal_timer_cleanup(self):
+        import os
+
+        root = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root, "static", "js", "specimen_visualizer_3d.js"), encoding="utf-8") as f:
+            sp_js = f.read()
+        with open(os.path.join(root, "static", "js", "pipe_visualizer_3d.js"), encoding="utf-8") as f:
+            pv_js = f.read()
+        with open(os.path.join(root, "static", "js", "app.js"), encoding="utf-8") as f:
+            app_js = f.read()
+
+        self.assertIn("obj.isMesh || obj.isLine || obj.isLineSegments", sp_js)
+        self.assertIn("this.gridHelper", sp_js)
+        self.assertIn("this.controls.dispose()", sp_js)
+        self.assertIn("forceContextLoss()", sp_js)
+
+        self.assertIn("this.onResizeBound", pv_js)
+        self.assertIn("dispose()", pv_js)
+
+        self.assertIn("let specimen3DInitTimer = null;", app_js)
+        self.assertGreaterEqual(app_js.count("clearTimeout(specimen3DInitTimer);"), 2)
+
+    def test_pipes_batch_cap_and_itp_norm_keyword_cache(self):
+        from core.itp_audit_engine import ITPAuditEngine
+
+        resp = self.client.post(
+            "/api/calculate",
+            json={"pipes": [{"diameter_inch": '48"', "wall_thickness_mm": 14.30}] * 101},
+        )
+        self.assertEqual(resp.status_code, 422)
+
+        cache1 = ITPAuditEngine._get_norm_keywords()
+        cache2 = ITPAuditEngine._get_norm_keywords()
+        self.assertIs(cache1, cache2)
+        self.assertIn("tensile_body", cache1)
+        self.assertTrue(len(cache1["tensile_body"]) > 0)
+
+    def test_report_template_markup_and_i18n_switcher(self):
+        import os
+
+        resp = self.client.post("/api/report-view", json={
+            "project_info": {"project_name": "Markup Test"},
+            "pipes": [{
+                "diameter_inch": '48"',
+                "diameter_mm": 1219.0,
+                "wall_thickness_mm": 14.30,
+                "material_grade": "X65",
+                "manufacturing_process": "SAWH",
+                "standard_type": "BOTAŞ",
+            }],
+            "lang": "tr",
+        })
+        self.assertEqual(resp.status_code, 200)
+        html = resp.text
+        inch_pos = html.index("ÇAP (inch)")
+        mm_pos = html.index("<!-- Diameter Mm -->")
+        self.assertIn("</tr>", html[inch_pos:mm_pos])
+        after_table = html.split("</table>", 1)[1]
+        self.assertNotIn('freq-col', after_table.split("<!-- API 5L Inspection & Test Plan", 1)[0])
+
+        root = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root, "templates", "index.html"), encoding="utf-8") as f:
+            idx_html = f.read()
+        with open(os.path.join(root, "static", "js", "i18n.js"), encoding="utf-8") as f:
+            i18n_js = f.read()
+        with open(os.path.join(root, "static", "js", "app.js"), encoding="utf-8") as f:
+            app_js = f.read()
+
+        self.assertIn('id="btn-lang-tr"', idx_html)
+        self.assertIn('id="btn-lang-en"', idx_html)
+        self.assertIn("document.documentElement.lang = lang;", i18n_js)
+        self.assertIn('btn.setAttribute("aria-pressed"', i18n_js)
+        self.assertIn("if (calculatedPipes.length > 0) renderMatrixTable();", app_js)
+        self.assertIn("if (!resp.ok) throw new Error(`HTTP ${resp.status}`);", app_js)
+
+    def test_error_toasts_responsive_sticky_and_modal_a11y(self):
+        import os
+
+        root = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root, "templates", "index.html"), encoding="utf-8") as f:
+            html = f.read()
+        with open(os.path.join(root, "static", "js", "app.js"), encoding="utf-8") as f:
+            app_js = f.read()
+        with open(os.path.join(root, "static", "css", "style.css"), encoding="utf-8") as f:
+            css = f.read()
+
+        for modal_id in ("about-modal", "feedback-modal", "ocr-settings-modal", "add-pipe-modal", "itp-info-modal"):
+            self.assertIn(f'id="{modal_id}" role="dialog" aria-modal="true"', html)
+        self.assertIn("BOTAŞ otomatik doldurma hatası:", html)
+        self.assertIn("çapı için BOTAŞ otomatik tablosu bulunamadı.", html)
+        self.assertIn('e.key === "Escape"', app_js)
+        self.assertIn("if (openModals.length > 0) return;", app_js)
+        self.assertIn('showToast("Hesaplama hatası: "', app_js)
+        self.assertIn("@media (min-width: 1024px)", css)
+
+    def test_security_headers_middleware_and_deferred_threejs(self):
+        resp = self.client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.headers.get("x-frame-options"), "DENY")
+        self.assertEqual(resp.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(resp.headers.get("referrer-policy"), "no-referrer")
+        self.assertIn("frame-ancestors 'none'", resp.headers.get("content-security-policy", ""))
+        self.assertIn('defer crossorigin="anonymous" src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"', resp.text)
+        self.assertIn('defer crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"', resp.text)
+
+    def test_batch_mtc_template_and_multi_heat_verification(self):
+        import io
+
+        import openpyxl
+
+        r_tpl = self.client.get("/api/verify-batch/template")
+        self.assertEqual(r_tpl.status_code, 200)
+        wb = openpyxl.load_workbook(io.BytesIO(r_tpl.content), data_only=True)
+        headers = [c.value for c in next(wb.active.iter_rows(min_row=1, max_row=1))]
+        self.assertIn("heat_number", headers)
+        self.assertIn("C", headers)
+        self.assertIn("yield_strength_actual", headers)
+
+        csv_bytes = (
+            "heat_number,pipe_no,C,yield_strength_actual,tensile_strength_actual\n"
+            "H26-001,P-001,0.08,495,585\n"
+            "H26-002,P-002,0.35,495,585\n"
+        ).encode("utf-8")
+
+        r_no_csrf = self.client.post(
+            "/api/verify-batch",
+            files={"file": ("mtc.csv", csv_bytes, "text/csv")},
+            data={"pipe_config_json": '{"diameter_inch":"48\\"","diameter_mm":1219.0,"wall_thickness_mm":14.30,"material_grade":"X65","standard_type":"BOTAŞ"}'},
+        )
+        self.assertEqual(r_no_csrf.status_code, 403)
+
+        r_ok = self.client.post(
+            "/api/verify-batch",
+            files={"file": ("mtc.csv", csv_bytes, "text/csv")},
+            data={"pipe_config_json": '{"diameter_inch":"48\\"","diameter_mm":1219.0,"wall_thickness_mm":14.30,"material_grade":"X65","standard_type":"BOTAŞ"}'},
+            headers={"X-CSRF-Token": _APP_CSRF_TOKEN},
+        )
+        self.assertEqual(r_ok.status_code, 200)
+        batch = r_ok.json()["batch"]
+        self.assertEqual(batch["total_rows"], 2)
+        self.assertEqual(batch["accepted_count"], 1)
+        self.assertEqual(batch["rejected_count"], 1)
+        self.assertEqual(batch["lot_status"], "REJECTED")
+        self.assertIn("Karbon (C %)", batch["rows"][1]["failed_parameters"])
+
+    def test_annex_h_sour_service_chemistry_hardness_hic_ssc(self):
+        cfg = {
+            "diameter_inch": '48"',
+            "diameter_mm": 1219.0,
+            "wall_thickness_mm": 14.30,
+            "material_grade": "X65",
+            "manufacturing_process": "SAWH",
+            "standard_type": "API 5L",
+            "psl_level": "PSL2",
+            "sour_service": True,
+        }
+        qc = PipeQAQCEngine.calculate_pipe_qc(**cfg)
+        chem = qc["chemical_analysis"]
+        self.assertLessEqual(chem["S_max"], 0.002)
+        self.assertLessEqual(chem["P_max"], 0.020)
+        self.assertLessEqual(chem["C_max"], 0.10)
+        self.assertLessEqual(chem["CE_Pcm_max"], 0.22)
+        self.assertEqual(qc["toughness_and_tests"]["hardness_test_max"], "250 HV10 (Annex H)")
+        freq_names = [f["test"] for f in qc["test_frequency"]]
+        self.assertTrue(any("HIC" in n for n in freq_names))
+        self.assertTrue(any("SSC" in n for n in freq_names))
+
+        ver_fail = PipeVerificationEngine.verify_pipe_test_results(cfg, {
+            "hardness_actual": 265,
+            "S": 0.005,
+            "hic_clr_actual": 18.0,
+        })
+        self.assertEqual(ver_fail["overall_status"], "REJECTED")
+        self.assertEqual(ver_fail["failed_count"], 3)
+
+        ver_pass = PipeVerificationEngine.verify_pipe_test_results(cfg, {
+            "hardness_actual": 240,
+            "S": 0.0015,
+            "hic_clr_actual": 8.0,
+            "hic_ctr_actual": 2.0,
+            "hic_csr_actual": 0.5,
+            "ssc_result": "PASS",
+        })
+        self.assertEqual(ver_pass["overall_status"], "ACCEPTED")
+
+    def test_annex_g_fracture_arrest_and_table22_temp_shift(self):
+        sh_mpa = (75.0 / 10.0) * 1219.0 / (2.0 * 14.30)
+        res_x65 = PipeQAQCEngine.compute_annex_g_fracture_arrest(
+            1219.0, 14.30, sh_mpa, "X65", cvn_specified_j=60.0, width_ratio=1.0
+        )
+        self.assertGreaterEqual(res_x65["cvn_battelle_j"], 74.0)
+        self.assertLessEqual(res_x65["cvn_battelle_j"], 76.0)
+        self.assertGreaterEqual(res_x65["cvn_arrest_required_j"], 74.0)
+        self.assertEqual(res_x65["subsize_temp_shift_c"], 0)
+        self.assertFalse(res_x65["cvn_meets_arrest"])
+
+        res_x80 = PipeQAQCEngine.compute_annex_g_fracture_arrest(
+            1219.0, 14.30, 100.0, "X80", cvn_specified_j=90.0, width_ratio=1.0
+        )
+        self.assertGreaterEqual(res_x80["cvn_arrest_required_j"], 80.0)
+        res_x80_high = PipeQAQCEngine.compute_annex_g_fracture_arrest(
+            1219.0, 14.30, sh_mpa, "X80", cvn_specified_j=120.0, width_ratio=1.0
+        )
+        self.assertAlmostEqual(
+            res_x80_high["cvn_arrest_required_j"],
+            round(res_x80_high["cvn_battelle_j"] * 1.30, 1),
+            delta=0.2,
+        )
+
+        self.assertEqual(PipeQAQCEngine.compute_annex_g_fracture_arrest(508.0, 10.0, 200.0, "X65", width_ratio=0.75)["subsize_temp_shift_c"], -3)
+        self.assertEqual(PipeQAQCEngine.compute_annex_g_fracture_arrest(508.0, 10.0, 200.0, "X65", width_ratio=0.67)["subsize_temp_shift_c"], -4)
+        self.assertEqual(PipeQAQCEngine.compute_annex_g_fracture_arrest(508.0, 10.0, 200.0, "X65", width_ratio=0.50)["subsize_temp_shift_c"], -11)
+
+        qc = PipeQAQCEngine.calculate_pipe_qc(
+            diameter_inch='48"',
+            diameter_mm=1219.0,
+            wall_thickness_mm=14.30,
+            material_grade="X65",
+            manufacturing_process="SAWH",
+            standard_type="BOTAŞ",
+            design_pressure_bar=75.0,
+        )
+        ws = qc["weights_and_safety"]
+        self.assertIn("annex_g_cvn_arrest_j", ws)
+        self.assertGreater(ws["annex_g_cvn_arrest_j"], 70.0)
+        self.assertIn("Annex G", ws["fracture_control_asme_841_1_2"])
+        self.assertIn("J", ws["fracture_control_asme_841_1_2"])
 
 
 if __name__ == '__main__':
